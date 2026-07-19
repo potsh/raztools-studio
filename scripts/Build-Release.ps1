@@ -17,15 +17,25 @@ if ([string]::Equals($outputPath, [System.IO.Path]::GetPathRoot($outputPath), [S
     [string]::Equals($outputPath, $repoRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
     throw 'OutputDir must be outside the repository and must not be a filesystem root.'
 }
+if (Test-Path -LiteralPath $outputPath) {
+    throw 'OutputDir must not already exist. This script never replaces or removes an existing target.'
+}
 
-function Test-OwnedOutputDirectory {
+$buildId = [System.Guid]::NewGuid().ToString('N')
+$stagingPath = "$outputPath.raztools-stage-a-staging-$buildId"
+
+function Test-InvocationStagingDirectory {
     param([string]$Path)
 
     $markerPath = Join-Path $Path $markerName
     if (-not (Test-Path -LiteralPath $markerPath -PathType Leaf)) { return $false }
     try {
         $marker = Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json
-        return $marker.schemaVersion -eq 1 -and $marker.markerId -eq $markerId
+        return $marker.schemaVersion -eq 1 -and
+            $marker.markerId -eq $markerId -and
+            $marker.buildId -eq $buildId -and
+            $marker.repoRoot -ceq $repoRoot -and
+            $marker.outputPath -ceq $outputPath
     }
     catch {
         return $false
@@ -38,6 +48,9 @@ function Write-OutputMarker {
     $marker = [ordered]@{
         schemaVersion = 1
         markerId = $markerId
+        buildId = $buildId
+        repoRoot = $repoRoot
+        outputPath = $outputPath
     }
     [System.IO.File]::WriteAllText((Join-Path $Path $markerName), ($marker | ConvertTo-Json) + "`n", [System.Text.UTF8Encoding]::new($false))
 }
@@ -60,26 +73,13 @@ if ($sdkVersion -ne '8.0.423') {
 $projectPath = Join-Path $repoRoot 'AssetStudio.CLI\AssetStudio.CLI.csproj'
 $configuration = 'Release'
 $framework = 'net8.0-windows'
-$outputExists = Test-Path -LiteralPath $outputPath
-$outputIsOwned = $false
-if ($outputExists) {
-    $outputChildren = @(Get-ChildItem -LiteralPath $outputPath -Force)
-    if ($outputChildren.Count -gt 0) {
-        $outputIsOwned = Test-OwnedOutputDirectory -Path $outputPath
-        if (-not $outputIsOwned) {
-            throw 'OutputDir exists and is non-empty without this script''s valid output marker.'
-        }
-    }
-}
-
-$stagingPath = "$outputPath.raztools-stage-a-staging-$([System.Guid]::NewGuid().ToString('N'))"
 if (Test-Path -LiteralPath $stagingPath) { throw 'Generated staging path already exists.' }
 $completed = $false
 try {
-    New-Item -ItemType Directory -Path $stagingPath -Force | Out-Null
+    New-Item -ItemType Directory -Path $stagingPath -ErrorAction Stop | Out-Null
     Write-OutputMarker -Path $stagingPath
     $publishPath = Join-Path $stagingPath 'publish'
-    New-Item -ItemType Directory -Path $publishPath -Force | Out-Null
+    New-Item -ItemType Directory -Path $publishPath -ErrorAction Stop | Out-Null
 
     & dotnet restore $projectPath --locked-mode
     if ($LASTEXITCODE -ne 0) { throw 'Locked restore failed.' }
@@ -113,22 +113,17 @@ try {
     }
     [System.IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 5) + "`n", [System.Text.UTF8Encoding]::new($false))
 
-    if ($outputExists) {
-        if ($outputIsOwned) {
-            Remove-Item -LiteralPath $outputPath -Recurse -Force
-        }
-        else {
-            Remove-Item -LiteralPath $outputPath -Force
-        }
+    if (Test-Path -LiteralPath $outputPath) {
+        throw 'OutputDir was created while the build was running; refusing to replace it.'
     }
-    Move-Item -LiteralPath $stagingPath -Destination $outputPath
+    [System.IO.Directory]::Move($stagingPath, $outputPath)
     $completed = $true
     Write-Host "Published to $(Join-Path $outputPath 'publish')"
     Write-Host "Manifest: $(Join-Path $outputPath 'SHA256SUMS.json')"
     Write-Host "distributionHash: $distributionHash"
 }
 finally {
-    if (-not $completed -and (Test-Path -LiteralPath $stagingPath) -and (Test-OwnedOutputDirectory -Path $stagingPath)) {
+    if (-not $completed -and (Test-Path -LiteralPath $stagingPath) -and (Test-InvocationStagingDirectory -Path $stagingPath)) {
         try {
             Remove-Item -LiteralPath $stagingPath -Recurse -Force
         }
