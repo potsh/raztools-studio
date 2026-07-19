@@ -27,3 +27,5 @@ pwsh -NoProfile -File .\scripts\New-SupplyChainMetadata.ps1 -OutputDir D:\__Stud
 ## 已知边界
 
 CLI 项目的 FBX 原生 DLL 由 `AssetStudio.FBXNative` 的 Visual C++ 工程提供，但 PowerShell/.NET CLI 构建不会构建该工程。本基线未包含其 `Win32` 或 `x64` Release 产物时，项目中的复制目标会继续执行，因此发布目录可能缺少 `x86/AssetStudio.FBXNative.dll` 和 `x64/AssetStudio.FBXNative.dll`。这是已知警告边界，不应被解释为 FBX 导出能力已经验证。
+
+NuGet 漏洞审计报告传递依赖 `SixLabors.ImageSharp 2.1.3` 存在 High 与 Moderate 级公告。本阶段只冻结已验证可构建的上游基线，不把它声明为可安全处理任意不可信输入；升级该依赖需要单独验证 Unity 纹理转换兼容性。在完成升级评审前，本 fork 只处理用户已授权的本机 RimWorld 安装数据。
