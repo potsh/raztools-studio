@@ -2,6 +2,8 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading.Tasks;
 using AssetStudio.CLI.Properties;
 using Newtonsoft.Json;
@@ -21,14 +23,16 @@ namespace AssetStudio.CLI
                     throw new ArgumentException("Unsupported or conflicting --map_op combination.");
                 if (o.CanonicalMap && o.MapOp != MapOpType.AssetMap)
                     throw new ArgumentException("--canonical_map requires --map_op AssetMap.");
+                if (o.SelectionManifest != null && (o.MapOp != MapOpType.None || o.CanonicalMap))
+                    throw new ArgumentException("--selection_manifest requires the default map operation and cannot be combined with --canonical_map.");
                 AssetsHelper.ValidateMapName(o.MapName);
-                var writesMap = o.MapOp is MapOpType.AssetMap or MapOpType.Both or MapOpType.All;
-                var canonicalRoot = o.CanonicalMap ? AssetsHelper.ResolveCanonicalGameDataRoot(o.Input.FullName) : null;
+                var writesMap = o.MapOp is MapOpType.AssetMap or MapOpType.Both or MapOpType.All || o.SelectionManifest != null;
+                var canonicalRoot = o.CanonicalMap || o.SelectionManifest != null ? AssetsHelper.ResolveCanonicalGameDataRoot(o.Input.FullName) : null;
                 if (writesMap && o.Completion == null)
                     throw new ArgumentException("--completion is required when building an AssetMap.");
                 if (writesMap && (File.Exists(o.Completion.FullName) || Directory.Exists(o.Completion.FullName)))
                     throw new IOException("Completion output already exists.");
-                if (o.CanonicalMap)
+                if (o.CanonicalMap || o.SelectionManifest != null)
                 {
                     EnsureOutsideCanonicalInput(canonicalRoot, o.Output.FullName, nameof(o.Output));
                     EnsureOutsideCanonicalInput(canonicalRoot, o.Completion.FullName, nameof(o.Completion));
@@ -146,10 +150,16 @@ namespace AssetStudio.CLI
                 }
 
                 Logger.Info("Scanning for files...");
-                var files = o.CanonicalMap
+                var files = o.CanonicalMap || o.SelectionManifest != null
                     ? AssetsHelper.EnumerateCanonicalInputFiles(o.Input.FullName)
                     : o.Input.Attributes.HasFlag(FileAttributes.Directory) ? Directory.GetFiles(o.Input.FullName, "*.*", SearchOption.AllDirectories).OrderBy(x => x.Length).ToArray() : new string[] { o.Input.FullName };
                 Logger.Info($"Found {files.Length} files");
+
+                if (o.SelectionManifest != null)
+                {
+                    await ExtractSelectionAsync(o, files, canonicalRoot);
+                    return 0;
+                }
 
                 AssetsHelper.AssetMapBuildResult mapResult = null;
 
@@ -248,5 +258,92 @@ namespace AssetStudio.CLI
             (MapOpType.All, false) => "all",
             _ => throw new ArgumentOutOfRangeException(nameof(mapOp), mapOp, "Map operation does not produce this completion record.")
         };
+
+        private static async Task ExtractSelectionAsync(Options options, string[] files, string gameDataRoot)
+        {
+            if (Directory.EnumerateFileSystemEntries(options.Output.FullName).Any())
+                throw new IOException("Selection output directory must be empty.");
+            var document = SelectionManifest.LoadDocument(options.SelectionManifest.FullName);
+            var selections = document.Entries;
+            var selectionHash = document.ContentHash;
+            var records = new List<object>();
+            try
+            {
+                foreach (var group in selections.GroupBy(selection => selection.SourceFile, StringComparer.Ordinal))
+                {
+                    var source = Path.GetFullPath(Path.Combine(gameDataRoot, group.Key.Replace('/', Path.DirectorySeparatorChar)));
+                    if (!File.Exists(source))
+                        throw new FileNotFoundException("Selection source file does not exist.", source);
+                    if (!string.Equals(AssetsHelper.ResolveCanonicalGameDataRoot(source), gameDataRoot, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("Selection source resolves under a different game data root.");
+                    CanonicalAssetMap.ValidatePhysicalInputs(new[] { source });
+                    assetsManager.LoadFiles(source);
+                    var index = 0;
+                    BuildAssetData(new[] { ClassIDType.Texture2D, ClassIDType.AudioClip }, null, null, ref index);
+                    var sourceItems = exportableAssets
+                        .Select(item => (Item: item, Candidate: ToCandidate(item, gameDataRoot)))
+                        .Where(entry => entry.Candidate.SourceFile == group.Key)
+                        .ToArray();
+                    var candidates = sourceItems.Select(entry => entry.Candidate).ToArray();
+                    var resolved = SelectionManifest.Resolve(group.ToArray(), candidates);
+                    var selected = new List<AssetItem>();
+                    foreach (var selection in group)
+                    {
+                        var identity = SelectionManifest.Identity(resolved.Single(candidate => SelectionManifest.Identity(candidate) == SelectionManifest.Identity(selection)));
+                        var item = sourceItems.Single(entry => SelectionManifest.Identity(entry.Candidate) == identity && entry.Candidate.Type == selection.Type).Item;
+                        item.Text = selection.LogicalId;
+                        selected.Add(item);
+                    }
+                    ExportAssets(options.Output.FullName, selected, AssetGroupOption.None, options.AssetExportType, true);
+                    foreach (var selection in group)
+                    {
+                        var output = Directory.GetFiles(options.Output.FullName, "*", SearchOption.TopDirectoryOnly).Single(path => Path.GetFileNameWithoutExtension(path) == selection.LogicalId);
+                        records.Add(new
+                        {
+                            logicalId = selection.LogicalId, sourceFile = selection.SourceFile, type = selection.Type, classId = selection.ClassId, pathId = selection.PathId,
+                            name = selection.ExpectedName, container = selection.ExpectedContainer, relativePath = Path.GetFileName(output), conversion = Path.GetExtension(output).TrimStart('.').ToLowerInvariant(),
+                            bytes = new FileInfo(output).Length, sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(output))).ToLowerInvariant()
+                        });
+                    }
+                    exportableAssets.Clear();
+                    assetsManager.Clear();
+                }
+                if (records.Count != selections.Count || Directory.GetFiles(options.Output.FullName, "*", SearchOption.TopDirectoryOnly).Length != selections.Count)
+                    throw new InvalidDataException("Selection export count does not match the manifest.");
+                await WriteSelectionCompletionAsync(options.Completion.FullName, document.AdapterId, selectionHash, records.OrderBy(record => (string)record.GetType().GetProperty("logicalId").GetValue(record), StringComparer.Ordinal));
+            }
+            catch
+            {
+                foreach (var file in Directory.GetFiles(options.Output.FullName, "*", SearchOption.TopDirectoryOnly))
+                    File.Delete(file);
+                throw;
+            }
+            finally
+            {
+                exportableAssets.Clear();
+                assetsManager.Clear();
+            }
+        }
+
+        private static SelectionCandidate ToCandidate(AssetItem item, string root)
+        {
+            var source = string.IsNullOrWhiteSpace(item.SourceFile.originalPath) ? item.SourceFile.fullName : item.SourceFile.originalPath;
+            var relative = Path.GetRelativePath(root, source).Replace('\\', '/');
+            return new SelectionCandidate(relative, item.Type.ToString(), (int)item.Type, item.m_PathID.ToString(System.Globalization.CultureInfo.InvariantCulture), item.Text, string.IsNullOrEmpty(item.Container) ? null : item.Container);
+        }
+
+        private static async Task WriteSelectionCompletionAsync(string completionPath, string adapterId, string selectionHash, object selections)
+        {
+            var parent = Path.GetDirectoryName(Path.GetFullPath(completionPath));
+            var temporary = Path.Combine(parent, $".{Path.GetFileName(completionPath)}.{Guid.NewGuid():N}.tmp");
+            try
+            {
+                var json = JsonConvert.SerializeObject(new { schemaVersion = 1, status = "success", adapterId, selectionHash, files = selections }, Formatting.None);
+                await File.WriteAllTextAsync(temporary, json, new UTF8Encoding(false));
+                using (var stream = new FileStream(temporary, FileMode.Open, FileAccess.Write, FileShare.None)) stream.Flush(true);
+                File.Move(temporary, completionPath);
+            }
+            catch { if (File.Exists(temporary)) File.Delete(temporary); throw; }
+        }
     }
 }

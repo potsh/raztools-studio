@@ -45,4 +45,10 @@ Stage A CLI 已移除 `AssetStudio.FBXNative` 的复制目标，发布目录不�
 - `--canonical_map` 接受 `RimWorldWin64_Data` 或其中的单文件、子目录作为输入，且枚举时不跟随 reparse point；输出只包含 `Texture2D` 与 `AudioClip`。记录使用相对根目录、统一 `/` 的 source，固定 camelCase schema、字段类型和字段顺序，按 `sourceFile + classId + pathId` 排序；重复身份、根目录逃逸或缺少必要字段都会失败。
 - canonical JSON 不含时间戳或绝对来源路径，可直接进行内容哈希比较；输出目录和 completion 必须位于 `RimWorldWin64_Data` 之外，且现有祖先链不得包含 reparse point。当前 source-lock 只覆盖已选取的 Unity 文件，不代表也不声明完整 124 个游戏数据文件均已锁定；full probe 使用独立的 124 文件 inventory 锁定与审计实际遍历集合。本阶段仅覆盖 RimWorld 当前的 loose serialized/resource 文件；ZIP/Web/Bundle 等容器输入会在解析前明确失败，不会生成可能漏项的 canonical map。
 
+## Stage D 精确选择
+
+- 最终命令为：`AssetStudio.CLI <RimWorldWin64_Data> <payload-dir> --game Normal --selection_manifest <selection.json> --completion <completion.json>`。selection 是 camelCase envelope，包含 `schemaVersion`、固定 `adapterId`、`sourceLockHash`、`upstreamSelectionHash`、`entries` 与 `contentHash`；contentHash 使用不含自身字段、递归按键排序的紧凑 JSON SHA-256，与 Node `stableJsonHash` 对齐。
+- 每项按 `sourceFile + classId + pathId` 精确匹配，且校验 expected name/container。未知、重复、expected 不符、少导、多导、输出目录非空和导出失败都会失败。完成文件只在全部成功后原子写入，包含 `adapterId`、selectionHash 和逐项 identity、relativePath、conversion、bytes、sha256。
+- Stage D 测试只验证 selection 与 completion 契约，不使用真实 Unity fixture，也不宣称已验证实际 Texture2D/AudioClip 转换。
+
 NuGet 漏洞审计报告传递依赖 `SixLabors.ImageSharp 2.1.3` 存在 High 与 Moderate 级公告。本阶段只冻结已验证可构建的上游基线，不把它声明为可安全处理任意不可信输入；升级该依赖需要单独验证 Unity 纹理转换兼容性。在完成升级评审前，本 fork 只处理用户已授权的本机 RimWorld 安装数据。

@@ -19,9 +19,9 @@ namespace AssetStudio
         [property: JsonProperty("name", Order = 5)] string Name,
         [property: JsonProperty("container", Order = 6)] string Container);
 
-    internal static class CanonicalAssetMap
+    public static class CanonicalAssetMap
     {
-        internal static void ValidatePhysicalInputs(IEnumerable<string> files)
+        public static void ValidatePhysicalInputs(IEnumerable<string> files)
         {
             foreach (var file in files ?? throw new ArgumentNullException(nameof(files)))
             {

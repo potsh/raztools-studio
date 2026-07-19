@@ -40,6 +40,7 @@ namespace AssetStudio.CLI
                 optionsBinder.DummyDllFolder,
                 optionsBinder.Completion,
                 optionsBinder.CanonicalMap,
+                optionsBinder.SelectionManifest,
                 optionsBinder.Input,
                 optionsBinder.Output
             };
@@ -72,6 +73,7 @@ namespace AssetStudio.CLI
         public DirectoryInfo DummyDllFolder { get; set; }
         public FileInfo Completion { get; set; }
         public bool CanonicalMap { get; set; }
+        public FileInfo SelectionManifest { get; set; }
         public FileInfo Input { get; set; }
         public DirectoryInfo Output { get; set; }
     }
@@ -96,6 +98,7 @@ namespace AssetStudio.CLI
         public readonly Option<DirectoryInfo> DummyDllFolder;
         public readonly Option<FileInfo> Completion;
         public readonly Option<bool> CanonicalMap;
+        public readonly Option<FileInfo> SelectionManifest;
         public readonly Argument<FileInfo> Input;
         public readonly Argument<DirectoryInfo> Output;
 
@@ -118,6 +121,7 @@ namespace AssetStudio.CLI
             DummyDllFolder = new Option<DirectoryInfo>("--dummy_dlls", "Specify DummyDll path.").LegalFilePathsOnly();
             Completion = new Option<FileInfo>("--completion", "Write success completion JSON after every requested map output has been committed.");
             CanonicalMap = new Option<bool>("--canonical_map", "Write a deterministic Texture2D/AudioClip canonical map.");
+            SelectionManifest = new Option<FileInfo>("--selection_manifest", "Extract exactly the identities listed in a selection manifest.").LegalFilePathsOnly();
             Input = new Argument<FileInfo>("input_path", "Input file/folder.").LegalFilePathsOnly();
             Output = new Argument<DirectoryInfo>("output_path", "Output folder.").LegalFilePathsOnly();
 
@@ -216,6 +220,7 @@ namespace AssetStudio.CLI
             DummyDllFolder = bindingContext.ParseResult.GetValueForOption(DummyDllFolder),
             Completion = bindingContext.ParseResult.GetValueForOption(Completion),
             CanonicalMap = bindingContext.ParseResult.GetValueForOption(CanonicalMap),
+            SelectionManifest = bindingContext.ParseResult.GetValueForOption(SelectionManifest),
             Input = bindingContext.ParseResult.GetValueForArgument(Input),
             Output = bindingContext.ParseResult.GetValueForArgument(Output)
         };
