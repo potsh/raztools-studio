@@ -45,6 +45,7 @@ try {
 
     $cli = Get-Content -Raw (Join-Path $repoRoot 'AssetStudio.CLI\AssetStudio.CLI.csproj')
     if ($cli -match 'FBXNative\\bin|AssetStudio\.GUI\\bin|CopyExtraFiles|PublishExtraFiles') { throw 'CLI still references ignored native or GUI build outputs.' }
+    if (-not $cli.Contains('AssetStudio.GUI\Libraries\x86\fmod.dll') -or -not $cli.Contains('AssetStudio.GUI\Libraries\x64\fmod.dll') -or -not $cli.Contains('<TargetPath>x86\fmod.dll</TargetPath>') -or -not $cli.Contains('<TargetPath>x64\fmod.dll</TargetPath>')) { throw 'CLI does not publish the tracked FMOD runtime required for AudioClip conversion.' }
     $buildSource = Get-Content -Raw (Join-Path $PSScriptRoot 'Build-Release.ps1')
     $propsSource = Get-Content -Raw (Join-Path $repoRoot 'Directory.Build.props')
     if (-not $buildSource.Contains('-p:StageABuildRoot=$workPath') -or -not $buildSource.Contains('-p:DebugType=None') -or -not $buildSource.Contains('-p:DebugSymbols=false') -or $buildSource -match 'BaseOutputPath=|BaseIntermediateOutputPath=') { throw 'Build script does not use the deterministic StageABuildRoot publish contract.' }

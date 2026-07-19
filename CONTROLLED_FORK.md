@@ -49,6 +49,7 @@ Stage A CLI 已移除 `AssetStudio.FBXNative` 的复制目标，发布目录不�
 
 - 最终命令为：`AssetStudio.CLI <RimWorldWin64_Data> <payload-dir> --game Normal --selection_manifest <selection.json> --completion <completion.json>`。selection 是 camelCase envelope，包含 `schemaVersion`、固定 `adapterId`、`sourceLockHash`、`upstreamSelectionHash`、`entries` 与 `contentHash`；contentHash 使用不含自身字段、递归按键排序的紧凑 JSON SHA-256，与 Node `stableJsonHash` 对齐。
 - 每项按 `sourceFile + classId + pathId` 精确匹配，且校验 expected name/container。未知、重复、expected 不符、少导、多导、输出目录非空和导出失败都会失败。完成文件只在全部成功后原子写入，包含 `adapterId`、selectionHash 和逐项 identity、relativePath、conversion、bytes、sha256。
+- CLI 发布明确包含上游已跟踪的 `x86/fmod.dll` 与 `x64/fmod.dll`，因为 AudioClip 转 WAV 会按进程架构从该子目录预加载 FMOD；仍不包含与本阶段无关的 `AssetStudio.FBXNative.dll`。
 - Stage D 测试只验证 selection 与 completion 契约，不使用真实 Unity fixture，也不宣称已验证实际 Texture2D/AudioClip 转换。
 
 NuGet 漏洞审计报告传递依赖 `SixLabors.ImageSharp 2.1.3` 存在 High 与 Moderate 级公告。本阶段只冻结已验证可构建的上游基线，不把它声明为可安全处理任意不可信输入；升级该依赖需要单独验证 Unity 纹理转换兼容性。在完成升级评审前，本 fork 只处理用户已授权的本机 RimWorld 安装数据。
