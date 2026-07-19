@@ -332,7 +332,32 @@ namespace AssetStudio
             return new AssetMapBuildResult(statistics, assets.Count);
         }
 
-        private static void BuildAssetMap(string file, List<AssetEntry> assets, ClassIDType[] typeFilters = null, Regex[] nameFilters = null, Regex[] containerFilters = null)
+        public static async Task<AssetMapBuildResult> BuildCanonicalAssetMap(string[] files, string mapName, string gameDataRoot, Game game, string savePath)
+        {
+            Logger.Info("Building canonical asset map...");
+            Progress.Reset();
+            CanonicalAssetMap.ValidatePhysicalInputs(files);
+            assetsManager.Game = game;
+            var assets = new List<AssetEntry>();
+            var types = new[] { ClassIDType.Texture2D, ClassIDType.AudioClip };
+            var statistics = LoadFiles(files, file => BuildAssetMap(file, assets, types, canonicalInputFile: file));
+            var document = CanonicalAssetMap.CreateDocument(assets, gameDataRoot);
+            var outputRoot = GetSafeOutputRoot(savePath);
+            var final = CombineOutput(outputRoot, $"{ValidateMapName(mapName)}.canonical.json");
+            Action<string> write = temporary =>
+            {
+                using var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                using var writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, true);
+                var serializer = new JsonSerializer { Formatting = Newtonsoft.Json.Formatting.None };
+                serializer.Serialize(writer, document);
+                writer.Flush();
+                stream.Flush(true);
+            };
+            await Task.Run(() => WriteAtomically(new List<(string Final, Action<string> Write)> { (final, write) }));
+            return new AssetMapBuildResult(statistics, document.Assets.Count);
+        }
+
+        private static void BuildAssetMap(string file, List<AssetEntry> assets, ClassIDType[] typeFilters = null, Regex[] nameFilters = null, Regex[] containerFilters = null, string canonicalInputFile = null)
         {
             var containers = new List<(PPtr<Object>, string)>();
             var mihoyoBinDataNames = new List<(PPtr<Object>, string)>();
@@ -340,6 +365,9 @@ namespace AssetStudio
             var animators = new List<(PPtr<Object>, AssetEntry)>();
             foreach (var assetsFile in assetsManager.assetsFileList)
             {
+                var source = string.IsNullOrWhiteSpace(assetsFile.originalPath) ? assetsFile.fullName : assetsFile.originalPath;
+                if (canonicalInputFile != null && !string.Equals(Path.GetFullPath(source), Path.GetFullPath(canonicalInputFile), StringComparison.OrdinalIgnoreCase))
+                    continue;
                 foreach (var objInfo in assetsFile.m_Objects)
                 {
                     if (tokenSource.IsCancellationRequested)
@@ -350,7 +378,7 @@ namespace AssetStudio
                     var obj = new Object(objectReader);
                     var asset = new AssetEntry()
                     {
-                        Source = file,
+                        Source = canonicalInputFile == null ? file : source,
                         PathID = objectReader.m_PathID,
                         Type = objectReader.type,
                         Container = ""
@@ -471,9 +499,8 @@ namespace AssetStudio
             }
             foreach ((var pptr, var name) in mihoyoBinDataNames)
             {
-                if (pptr.TryGet<MiHoYoBinData>(out var miHoYoBinData))
+                if (pptr.TryGet<MiHoYoBinData>(out var miHoYoBinData) && objectAssetItemDic.TryGetValue(miHoYoBinData, out var asset))
                 {
-                    var asset = objectAssetItemDic[miHoYoBinData];
                     if (int.TryParse(name, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var hash))
                     {
                         asset.Name = name;
@@ -484,9 +511,8 @@ namespace AssetStudio
             }
             foreach ((var pptr, var container) in containers)
             {
-                if (pptr.TryGet(out var obj))
+                if (pptr.TryGet(out var obj) && objectAssetItemDic.TryGetValue(obj, out var item))
                 {
-                    var item = objectAssetItemDic[obj];
                     if (containerFilters.IsNullOrEmpty() || containerFilters.Any(x => x.IsMatch(container)))
                     {
                         item.Container = container;
@@ -497,6 +523,44 @@ namespace AssetStudio
                     }
                 }
             }
+        }
+
+        public static string ResolveCanonicalGameDataRoot(string inputPath)
+        {
+            if (string.IsNullOrWhiteSpace(inputPath))
+                throw new ArgumentException("Canonical input path is required.", nameof(inputPath));
+            var full = Path.GetFullPath(inputPath);
+            DirectoryInfo current = Directory.Exists(full) ? new DirectoryInfo(full) : File.Exists(full) ? new FileInfo(full).Directory : null;
+            while (current != null && !string.Equals(current.Name, "RimWorldWin64_Data", StringComparison.OrdinalIgnoreCase))
+                current = current.Parent;
+            if (current == null)
+                throw new ArgumentException("--canonical_map input_path must be inside RimWorldWin64_Data.", nameof(inputPath));
+            FileSystemInfo input = Directory.Exists(full) ? new DirectoryInfo(full) : new FileInfo(full);
+            for (var candidate = input; candidate != null; candidate = candidate is FileInfo file ? file.Directory : ((DirectoryInfo)candidate).Parent)
+            {
+                if (candidate.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    throw new InvalidDataException("Canonical input paths cannot traverse a reparse point.");
+                if (candidate is DirectoryInfo directory && string.Equals(directory.FullName, current.FullName, StringComparison.OrdinalIgnoreCase))
+                    break;
+            }
+            return current.FullName;
+        }
+
+        public static string[] EnumerateCanonicalInputFiles(string inputPath)
+        {
+            var full = Path.GetFullPath(inputPath);
+            if (File.Exists(full))
+                return new[] { full };
+            if (!Directory.Exists(full))
+                throw new DirectoryNotFoundException(full);
+            var options = new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                AttributesToSkip = FileAttributes.ReparsePoint,
+                IgnoreInaccessible = false,
+                MatchType = MatchType.Simple
+            };
+            return Directory.GetFiles(full, "*", options).OrderBy(path => path, StringComparer.Ordinal).ToArray();
         }
 
         public static string[] ParseAssetMap(string mapName, ExportListType mapType, ClassIDType[] typeFilter, Regex[] nameFilter, Regex[] containerFilter)

@@ -22,5 +22,8 @@ jobs:
       - name: Stage B control-flow contracts
         shell: pwsh
         run: ./scripts/Test-StageB.ps1
+      - name: Stage C canonical-map contracts
+        shell: pwsh
+        run: ./scripts/Test-StageC.ps1
       - name: Build managed solution
         run: dotnet build AssetStudio.sln --no-restore --configuration Release --verbosity minimal

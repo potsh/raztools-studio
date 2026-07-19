@@ -40,4 +40,9 @@ Stage A CLI 已移除 `AssetStudio.FBXNative` 的复制目标，发布目录不�
 - `BuildAssetMap` 与 `BuildBoth` 返回 `Task`，CLI 等待其完成并传播参数、游戏选择、解析、I/O、取消和 writer 异常为非零退出码。completion 命令会启用底层 `AssetsManager.ThrowOnError`，使损坏输入的读取/解析错误不能被日志后继续处理；普通 GUI 保持默认宽容读取，三个 map 构建入口会记录错误并恢复控件状态。
 - `AssetStudio.StageB.Tests` 与 `scripts/Test-StageB.ps1` 只验证快照遍历、清理、原子输出、completion 时序、模式校验和 CLI 控制流。它们不含合法 Unity 或 RimWorld 资产 fixture：单文件和单文件目录测试仅证明会进入处理后因 zero-valid 失败，不能证明真实游戏数据的端到端提取结果。
 
+## Stage C canonical map
+
+- `--canonical_map` 接受 `RimWorldWin64_Data` 或其中的单文件、子目录作为输入，且枚举时不跟随 reparse point；输出只包含 `Texture2D` 与 `AudioClip`。记录使用相对根目录、统一 `/` 的 source，固定 camelCase schema、字段类型和字段顺序，按 `sourceFile + classId + pathId` 排序；重复身份、根目录逃逸或缺少必要字段都会失败。
+- canonical JSON 不含时间戳或绝对来源路径，可直接进行内容哈希比较；输出目录和 completion 必须位于 `RimWorldWin64_Data` 之外，且现有祖先链不得包含 reparse point。当前 source-lock 只覆盖已选取的 Unity 文件，不代表也不声明完整 124 个游戏数据文件均已锁定；full probe 使用独立的 124 文件 inventory 锁定与审计实际遍历集合。本阶段仅覆盖 RimWorld 当前的 loose serialized/resource 文件；ZIP/Web/Bundle 等容器输入会在解析前明确失败，不会生成可能漏项的 canonical map。
+
 NuGet 漏洞审计报告传递依赖 `SixLabors.ImageSharp 2.1.3` 存在 High 与 Moderate 级公告。本阶段只冻结已验证可构建的上游基线，不把它声明为可安全处理任意不可信输入；升级该依赖需要单独验证 Unity 纹理转换兼容性。在完成升级评审前，本 fork 只处理用户已授权的本机 RimWorld 安装数据。

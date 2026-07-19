@@ -213,12 +213,22 @@ public sealed class StageBContractTests
     }
 
     [Theory]
-    [InlineData(MapOpType.AssetMap, "asset-map")]
-    [InlineData(MapOpType.Both, "both")]
-    [InlineData(MapOpType.All, "all")]
-    public void CompletionOperationPreservesExecutedMode(MapOpType mapOp, string expected)
+    [InlineData(MapOpType.AssetMap, false, "asset-map")]
+    [InlineData(MapOpType.AssetMap, true, "canonical-map")]
+    [InlineData(MapOpType.Both, false, "both")]
+    [InlineData(MapOpType.All, false, "all")]
+    public void CompletionOperationPreservesExecutedMode(MapOpType mapOp, bool canonicalMap, string expected)
     {
-        Assert.Equal(expected, Program.GetCompletionOperation(mapOp));
+        Assert.Equal(expected, Program.GetCompletionOperation(mapOp, canonicalMap));
+    }
+
+    [Fact]
+    public void CanonicalOutputsMustStayOutsideInputRoot()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"canonical-root-{Guid.NewGuid():N}");
+        Program.EnsureOutsideCanonicalInput(root, Path.Combine(Path.GetDirectoryName(root), "output"), "output");
+        Assert.Throws<ArgumentException>(() => Program.EnsureOutsideCanonicalInput(root, Path.Combine(root, "output"), "output"));
+        Assert.Throws<ArgumentException>(() => Program.EnsureOutsideCanonicalInput(root, root, "completion"));
     }
 
     private static string NewTemporaryDirectory()

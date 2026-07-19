@@ -19,12 +19,20 @@ namespace AssetStudio.CLI
             {
                 if (!IsSupportedMapOperation(o.MapOp))
                     throw new ArgumentException("Unsupported or conflicting --map_op combination.");
+                if (o.CanonicalMap && o.MapOp != MapOpType.AssetMap)
+                    throw new ArgumentException("--canonical_map requires --map_op AssetMap.");
                 AssetsHelper.ValidateMapName(o.MapName);
                 var writesMap = o.MapOp is MapOpType.AssetMap or MapOpType.Both or MapOpType.All;
+                var canonicalRoot = o.CanonicalMap ? AssetsHelper.ResolveCanonicalGameDataRoot(o.Input.FullName) : null;
                 if (writesMap && o.Completion == null)
                     throw new ArgumentException("--completion is required when building an AssetMap.");
                 if (writesMap && (File.Exists(o.Completion.FullName) || Directory.Exists(o.Completion.FullName)))
                     throw new IOException("Completion output already exists.");
+                if (o.CanonicalMap)
+                {
+                    EnsureOutsideCanonicalInput(canonicalRoot, o.Output.FullName, nameof(o.Output));
+                    EnsureOutsideCanonicalInput(canonicalRoot, o.Completion.FullName, nameof(o.Completion));
+                }
 
                 var game = GameManager.GetGame(o.GameName);
 
@@ -138,7 +146,9 @@ namespace AssetStudio.CLI
                 }
 
                 Logger.Info("Scanning for files...");
-                var files = o.Input.Attributes.HasFlag(FileAttributes.Directory) ? Directory.GetFiles(o.Input.FullName, "*.*", SearchOption.AllDirectories).OrderBy(x => x.Length).ToArray() : new string[] { o.Input.FullName };
+                var files = o.CanonicalMap
+                    ? AssetsHelper.EnumerateCanonicalInputFiles(o.Input.FullName)
+                    : o.Input.Attributes.HasFlag(FileAttributes.Directory) ? Directory.GetFiles(o.Input.FullName, "*.*", SearchOption.AllDirectories).OrderBy(x => x.Length).ToArray() : new string[] { o.Input.FullName };
                 Logger.Info($"Found {files.Length} files");
 
                 AssetsHelper.AssetMapBuildResult mapResult = null;
@@ -164,7 +174,9 @@ namespace AssetStudio.CLI
                     }
                     else
                     {
-                        mapResult = await AssetsHelper.BuildAssetMap(files, o.MapName, game, o.Output.FullName, o.MapType, classTypeFilter, o.NameFilter, o.ContainerFilter);
+                        mapResult = o.CanonicalMap
+                            ? await AssetsHelper.BuildCanonicalAssetMap(files, o.MapName, canonicalRoot, game, o.Output.FullName)
+                            : await AssetsHelper.BuildAssetMap(files, o.MapName, game, o.Output.FullName, o.MapType, classTypeFilter, o.NameFilter, o.ContainerFilter);
                     }
                 }
                 if (o.MapOp.HasFlag(MapOpType.Both))
@@ -193,7 +205,7 @@ namespace AssetStudio.CLI
                     }
                 }
                 if (writesMap)
-                    await AssetMapCompletion.WriteAsync(o.Completion.FullName, GetCompletionOperation(o.MapOp), mapResult);
+                    await AssetMapCompletion.WriteAsync(o.Completion.FullName, GetCompletionOperation(o.MapOp, o.CanonicalMap), mapResult);
             }
             catch (Exception e)
             {
@@ -205,12 +217,36 @@ namespace AssetStudio.CLI
 
         private static bool IsSupportedMapOperation(MapOpType mapOp) => mapOp is MapOpType.None or MapOpType.Load or MapOpType.CABMap or (MapOpType.CABMap | MapOpType.Load) or MapOpType.AssetMap or (MapOpType.AssetMap | MapOpType.Load) or MapOpType.Both or MapOpType.All;
 
-        internal static string GetCompletionOperation(MapOpType mapOp) => mapOp switch
+        internal static void EnsureOutsideCanonicalInput(string canonicalRoot, string candidate, string parameterName)
         {
-            MapOpType.AssetMap => "asset-map",
-            MapOpType.Both => "both",
-            MapOpType.All => "all",
-            _ => throw new ArgumentOutOfRangeException(nameof(mapOp), mapOp, "Map operation does not produce a completion record.")
+            var root = Path.GetFullPath(canonicalRoot);
+            var full = Path.GetFullPath(candidate);
+            var prefix = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (string.Equals(full, root, StringComparison.OrdinalIgnoreCase) || full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Canonical outputs must be outside RimWorldWin64_Data.", parameterName);
+            var existing = full;
+            while (!File.Exists(existing) && !Directory.Exists(existing))
+            {
+                existing = Path.GetDirectoryName(existing);
+                if (existing == null)
+                    throw new ArgumentException("Canonical output has no existing filesystem ancestor.", parameterName);
+            }
+            FileSystemInfo current = File.Exists(existing) ? new FileInfo(existing) : new DirectoryInfo(existing);
+            while (current != null)
+            {
+                if (current.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    throw new InvalidDataException("Canonical output paths cannot traverse a reparse point.");
+                current = current is FileInfo file ? file.Directory : ((DirectoryInfo)current).Parent;
+            }
+        }
+
+        internal static string GetCompletionOperation(MapOpType mapOp, bool canonicalMap = false) => (mapOp, canonicalMap) switch
+        {
+            (MapOpType.AssetMap, true) => "canonical-map",
+            (MapOpType.AssetMap, false) => "asset-map",
+            (MapOpType.Both, false) => "both",
+            (MapOpType.All, false) => "all",
+            _ => throw new ArgumentOutOfRangeException(nameof(mapOp), mapOp, "Map operation does not produce this completion record.")
         };
     }
 }
