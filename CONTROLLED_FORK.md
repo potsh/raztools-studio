@@ -22,10 +22,12 @@ pwsh -NoProfile -File .\scripts\Build-Release.ps1 -OutputDir D:\__Study\AiProjec
 pwsh -NoProfile -File .\scripts\New-SupplyChainMetadata.ps1 -OutputDir D:\__Study\AiProject\project\common\_app\rimworld-rogue\.local\state\rimworld-assets\toolchain\raztools-studio\release-metadata
 ```
 
-构建脚本执行 locked restore 与 Release、framework-dependent publish，并生成排序稳定的 `SHA256SUMS.json`。`OutputDir` 必须原本不存在；脚本只创建带随机 buildId、规范仓库根和最终输出路径 marker 的 UUID staging 目录，并仅在三项 marker 精确匹配时清理本进程失败 staging。成功时使用不覆盖的目录移动，因此绝不会删除、替换或接管既有 `OutputDir`。该清单包含分叉提交、SDK、目标框架、配置、每个发布文件的相对路径/字节数/SHA-256，以及整个发布目录的 `distributionHash`。
+构建脚本执行 locked restore 与 Release、framework-dependent publish，并生成排序稳定的 `SHA256SUMS.json`。`OutputDir` 必须原本不存在；脚本只创建带随机 buildId、规范仓库根和最终输出路径 marker 的 UUID staging 目录，并仅在三项 marker 精确匹配时清理本进程失败 staging。所有 managed 项目的 `bin/obj` 都隔离在该 staging，最终目录仅移动 `publish` 和 manifest，因此绝不会删除、替换或接管既有 `OutputDir`。
+
+Stage A 仅承诺 `Texture2D` 与 `AudioClip` 的 CLI 提取。`AssetStudio.FBXNative` 的 Visual C++ 产物不构建、不读取且不进入 Stage A 发布；FBX 导出不在本阶段能力范围内。
 
 ## 已知边界
 
-CLI 项目的 FBX 原生 DLL 由 `AssetStudio.FBXNative` 的 Visual C++ 工程提供，但 PowerShell/.NET CLI 构建不会构建该工程。本基线未包含其 `Win32` 或 `x64` Release 产物时，项目中的复制目标会继续执行，因此发布目录可能缺少 `x86/AssetStudio.FBXNative.dll` 和 `x64/AssetStudio.FBXNative.dll`。这是已知警告边界，不应被解释为 FBX 导出能力已经验证。
+Stage A CLI 已移除 `AssetStudio.FBXNative` 的复制目标，发布目录不得包含来源不明的 `x86/AssetStudio.FBXNative.dll` 或 `x64/AssetStudio.FBXNative.dll`。上游 GUI 工程仍保留 FBX 原生依赖，但不属于本阶段构建图；未来若需要 FBX 导出，必须单独固定原生源码、构建环境和发布哈希后再启用。
 
 NuGet 漏洞审计报告传递依赖 `SixLabors.ImageSharp 2.1.3` 存在 High 与 Moderate 级公告。本阶段只冻结已验证可构建的上游基线，不把它声明为可安全处理任意不可信输入；升级该依赖需要单独验证 Unity 纹理转换兼容性。在完成升级评审前，本 fork 只处理用户已授权的本机 RimWorld 安装数据。

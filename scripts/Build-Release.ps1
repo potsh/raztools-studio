@@ -78,16 +78,19 @@ $completed = $false
 try {
     New-Item -ItemType Directory -Path $stagingPath -ErrorAction Stop | Out-Null
     Write-OutputMarker -Path $stagingPath
-    $publishPath = Join-Path $stagingPath 'publish'
+    $workPath = Join-Path $stagingPath 'work'
+    $deliveryPath = Join-Path $stagingPath 'delivery'
+    $publishPath = Join-Path $deliveryPath 'publish'
+    New-Item -ItemType Directory -Path $workPath -ErrorAction Stop | Out-Null
     New-Item -ItemType Directory -Path $publishPath -ErrorAction Stop | Out-Null
 
-    & dotnet restore $projectPath --locked-mode
+    & dotnet restore $projectPath --locked-mode "-p:StageABuildRoot=$workPath"
     if ($LASTEXITCODE -ne 0) { throw 'Locked restore failed.' }
 
-    & dotnet publish $projectPath --no-restore --configuration $configuration --framework $framework --no-self-contained --output $publishPath
+    & dotnet publish $projectPath --no-restore --configuration $configuration --framework $framework --no-self-contained --output $publishPath "-p:StageABuildRoot=$workPath"
     if ($LASTEXITCODE -ne 0) { throw 'Framework-dependent publish failed.' }
 
-    $manifestPath = Join-Path $stagingPath 'SHA256SUMS.json'
+    $manifestPath = Join-Path $deliveryPath 'SHA256SUMS.json'
     $files = @(Get-ChildItem -LiteralPath $publishPath -File -Recurse |
         Sort-Object { $_.FullName.Substring($publishPath.Length).TrimStart('\', '/') } |
         ForEach-Object {
@@ -112,12 +115,15 @@ try {
         distributionHash = $distributionHash
     }
     [System.IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 5) + "`n", [System.Text.UTF8Encoding]::new($false))
+    if (-not (Test-InvocationStagingDirectory -Path $stagingPath)) { throw 'Staging ownership marker no longer matches this invocation.' }
+    Remove-Item -LiteralPath $workPath -Recurse -Force
 
     if (Test-Path -LiteralPath $outputPath) {
         throw 'OutputDir was created while the build was running; refusing to replace it.'
     }
-    [System.IO.Directory]::Move($stagingPath, $outputPath)
+    [System.IO.Directory]::Move($deliveryPath, $outputPath)
     $completed = $true
+    Remove-Item -LiteralPath $stagingPath -Recurse -Force
     Write-Host "Published to $(Join-Path $outputPath 'publish')"
     Write-Host "Manifest: $(Join-Path $outputPath 'SHA256SUMS.json')"
     Write-Host "distributionHash: $distributionHash"

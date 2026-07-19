@@ -6,6 +6,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'StageA.Common.ps1')
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $outputPath = [System.IO.Path]::GetFullPath($OutputDir)
@@ -13,6 +14,18 @@ $repoRootWithSeparator = $repoRoot.TrimEnd([System.IO.Path]::DirectorySeparatorC
 $namespace = 'https://spdx.org/spdxdocs/raztools-studio-'
 if ($outputPath.StartsWith($repoRootWithSeparator, [System.StringComparison]::OrdinalIgnoreCase) -or [string]::Equals($outputPath, $repoRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
     throw 'OutputDir must be outside the repository.'
+}
+if (Test-Path -LiteralPath $outputPath) { throw 'OutputDir must not already exist. This script never replaces or removes an existing target.' }
+$buildId = [System.Guid]::NewGuid().ToString('N')
+$markerName = '.raztools-stage-a-metadata.json'
+$stagingPath = "$outputPath.raztools-stage-a-metadata-$buildId"
+
+function Test-InvocationStagingDirectory {
+    if (-not (Test-Path -LiteralPath (Join-Path $stagingPath $markerName) -PathType Leaf)) { return $false }
+    try {
+        $marker = Get-Content -LiteralPath (Join-Path $stagingPath $markerName) -Raw | ConvertFrom-Json
+        return $marker.buildId -eq $buildId -and $marker.repoRoot -ceq $repoRoot -and $marker.outputPath -ceq $outputPath
+    } catch { return $false }
 }
 
 function Assert-CleanWorktree {
@@ -51,25 +64,7 @@ function Get-VerifiedPackageArchive {
     param([System.Collections.IDictionary]$Package)
 
     $packageRoot = Join-Path (Join-Path $temporaryPackagesRoot $Package.id.ToLowerInvariant()) $Package.version.ToLowerInvariant()
-    $packageFileStem = "$($Package.id.ToLowerInvariant()).$($Package.version.ToLowerInvariant())"
-    $metadataPath = Join-Path $packageRoot '.nupkg.metadata'
-    $nupkgPath = Join-Path $packageRoot "$packageFileStem.nupkg"
-    $sha512Path = Join-Path $packageRoot "$packageFileStem.nupkg.sha512"
-    if (-not (Test-Path -LiteralPath $metadataPath -PathType Leaf) -or -not (Test-Path -LiteralPath $nupkgPath -PathType Leaf) -or -not (Test-Path -LiteralPath $sha512Path -PathType Leaf)) {
-        throw 'The fresh restore did not provide all required package archive evidence files.'
-    }
-
-    $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json -AsHashtable
-    if ([string]::IsNullOrWhiteSpace($metadata.contentHash) -or -not [string]::Equals([string]$metadata.contentHash, [string]$Package.contentHash, [System.StringComparison]::Ordinal)) {
-        throw 'Package metadata contentHash does not exactly match packages.lock.json.'
-    }
-
-    $expectedHash = [Convert]::FromBase64String((Get-Content -LiteralPath $sha512Path -Raw).Trim())
-    $actualHash = [System.Security.Cryptography.SHA512]::HashData([System.IO.File]::ReadAllBytes($nupkgPath))
-    if (-not [System.Security.Cryptography.CryptographicOperations]::FixedTimeEquals($actualHash, $expectedHash)) {
-        throw 'Raw .nupkg SHA512 does not match its .nupkg.sha512 sidecar.'
-    }
-    return [System.IO.Compression.ZipFile]::OpenRead($nupkgPath)
+    return Open-VerifiedNuGetPackageArchive -PackageRoot $packageRoot -PackageId $Package.id -Version $Package.version -ContentHash $Package.contentHash
 }
 
 Assert-CleanWorktree
@@ -83,12 +78,22 @@ $script:extractedLicenses = [System.Collections.Generic.List[object]]::new()
 $script:packageEvidence = @{}
 
 try {
+    New-Item -ItemType Directory -Path $stagingPath -ErrorAction Stop | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $stagingPath $markerName), ([ordered]@{ buildId = $buildId; repoRoot = $repoRoot; outputPath = $outputPath } | ConvertTo-Json) + "`n", [System.Text.UTF8Encoding]::new($false))
+    $deliveryPath = Join-Path $stagingPath 'delivery'
+    New-Item -ItemType Directory -Path $deliveryPath -ErrorAction Stop | Out-Null
     New-Item -ItemType Directory -Path $temporaryPackagesRoot -ErrorAction Stop | Out-Null
     & dotnet restore $projectPath --locked-mode --no-cache --force --packages $temporaryPackagesRoot
     if ($LASTEXITCODE -ne 0) { throw 'Fresh locked restore for supply-chain evidence failed.' }
 
-    $lockFiles = @(Get-ChildItem -LiteralPath $repoRoot -Filter packages.lock.json -File -Recurse | Sort-Object FullName)
-    if ($lockFiles.Count -eq 0) { throw 'No packages.lock.json files found.' }
+    $lockFiles = @(
+        'AssetStudio.CLI',
+        'AssetStudio.Utility',
+        'AssetStudio',
+        'AssetStudio.PInvoke',
+        'AssetStudio.FBXWrapper' |
+        ForEach-Object { Get-Item -LiteralPath (Join-Path $repoRoot "$_\packages.lock.json") -ErrorAction Stop }
+    )
 
     $packages = @{}
     foreach ($lockFile in $lockFiles) {
@@ -196,8 +201,7 @@ try {
     }
     if ($script:extractedLicenses.Count -gt 0) { $sbom.hasExtractedLicensingInfos = $script:extractedLicenses }
 
-    New-Item -ItemType Directory -Path $outputPath -Force | Out-Null
-    [System.IO.File]::WriteAllText((Join-Path $outputPath 'managed-dependencies.spdx.json'), ($sbom | ConvertTo-Json -Depth 8) + "`n", [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText((Join-Path $deliveryPath 'managed-dependencies.spdx.json'), ($sbom | ConvertTo-Json -Depth 8) + "`n", [System.Text.UTF8Encoding]::new($false))
 
     $notice = @(
         '# Third-party notices status',
@@ -216,12 +220,20 @@ try {
         $source = if ([string]::IsNullOrWhiteSpace($evidence.source)) { $evidence.sourceType } else { "$($evidence.sourceType): $($evidence.source)" }
         $notice += "| $($package.id) | $($package.version) | $($package.contentHash) | $source | $($evidence.licenseDeclared) | $($evidence.noticeStatus) |"
     }
-    [System.IO.File]::WriteAllText((Join-Path $outputPath 'THIRD_PARTY_NOTICES.md'), ($notice -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText((Join-Path $deliveryPath 'THIRD_PARTY_NOTICES.md'), ($notice -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
+    if (-not (Test-InvocationStagingDirectory)) { throw 'Staging ownership marker no longer matches this invocation.' }
+    if (Test-Path -LiteralPath $outputPath) { throw 'OutputDir was created while metadata was being generated; refusing to replace it.' }
+    [System.IO.Directory]::Move($deliveryPath, $outputPath)
+    Remove-Item -LiteralPath $stagingPath -Recurse -Force
     Write-Host "Wrote supply-chain metadata to $outputPath"
 }
 finally {
     if (Test-Path -LiteralPath $temporaryPackagesRoot) {
         try { Remove-Item -LiteralPath $temporaryPackagesRoot -Recurse -Force }
         catch { Write-Warning "Failed to clean this invocation's temporary package directory: $temporaryPackagesRoot" }
+    }
+    if ((Test-Path -LiteralPath $stagingPath) -and (Test-InvocationStagingDirectory)) {
+        try { Remove-Item -LiteralPath $stagingPath -Recurse -Force }
+        catch { Write-Warning "Failed to clean this invocation's staging directory: $stagingPath" }
     }
 }
