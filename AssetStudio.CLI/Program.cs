@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using AssetStudio.CLI.Properties;
 using Newtonsoft.Json;
 using static AssetStudio.CLI.Studio;
@@ -10,19 +11,28 @@ namespace AssetStudio.CLI
 {
     public class Program
     {
-        public static void Main(string[] args) => CommandLine.Init(args);
+        public static Task<int> Main(string[] args) => CommandLine.Init(args);
 
-        public static void Run(Options o)
+        public static async Task<int> Run(Options o)
         {
             try
             {
+                if (!IsSupportedMapOperation(o.MapOp))
+                    throw new ArgumentException("Unsupported or conflicting --map_op combination.");
+                AssetsHelper.ValidateMapName(o.MapName);
+                var writesMap = o.MapOp is MapOpType.AssetMap or MapOpType.Both or MapOpType.All;
+                if (writesMap && o.Completion == null)
+                    throw new ArgumentException("--completion is required when building an AssetMap.");
+                if (writesMap && (File.Exists(o.Completion.FullName) || Directory.Exists(o.Completion.FullName)))
+                    throw new IOException("Completion output already exists.");
+
                 var game = GameManager.GetGame(o.GameName);
 
                 if (game == null)
                 {
                     Console.WriteLine("Invalid Game !!");
                     Console.WriteLine(GameManager.SupportedGames());
-                    return;
+                    return 2;
                 }
 
                 if (game.Type.IsUnityCN())
@@ -31,7 +41,7 @@ namespace AssetStudio.CLI
                     {
                         Console.WriteLine("Invalid key index !!");
                         Console.WriteLine($"Available Options: \n{UnityCNManager.ToString()}");
-                        return;
+                        return 2;
                     }
 
                     UnityCN.SetKey(unityCN);
@@ -76,8 +86,7 @@ namespace AssetStudio.CLI
                         }
                         catch(Exception e)
                         {
-                            Logger.Error($"{typeStr} has invalid format, skipping...");
-                            continue;
+                            throw new ArgumentException($"{typeStr} has invalid format.", e);
                         }
                     }
 
@@ -107,6 +116,7 @@ namespace AssetStudio.CLI
                 }
 
                 assetsManager.Silent = o.Silent;
+                assetsManager.ThrowOnError = writesMap;
                 assetsManager.Game = game;
                 assetsManager.SpecifyUnityVersion = o.UnityVersion;
                 o.Output.Create();
@@ -131,6 +141,8 @@ namespace AssetStudio.CLI
                 var files = o.Input.Attributes.HasFlag(FileAttributes.Directory) ? Directory.GetFiles(o.Input.FullName, "*.*", SearchOption.AllDirectories).OrderBy(x => x.Length).ToArray() : new string[] { o.Input.FullName };
                 Logger.Info($"Found {files.Length} files");
 
+                AssetsHelper.AssetMapBuildResult mapResult = null;
+
                 if (o.MapOp.HasFlag(MapOpType.CABMap))
                 {
                     if (o.MapOp.HasFlag(MapOpType.Load))
@@ -139,7 +151,8 @@ namespace AssetStudio.CLI
                     }
                     else
                     {
-                        AssetsHelper.LoadCABMapInternal(o.MapName);
+                        if (!AssetsHelper.LoadCABMapInternal(o.MapName))
+                            throw new InvalidDataException("Unable to load CABMap.");
                         assetsManager.ResolveDependencies = true;
                     }
                 }
@@ -151,16 +164,12 @@ namespace AssetStudio.CLI
                     }
                     else
                     {
-                        if (files.Length == 1)
-                        {
-                            throw new Exception("Unable to build AssetMap with input_path as a file !!");
-                        }
-                        AssetsHelper.BuildAssetMap(files, o.MapName, game, o.Output.FullName, o.MapType, classTypeFilter, o.NameFilter, o.ContainerFilter);
+                        mapResult = await AssetsHelper.BuildAssetMap(files, o.MapName, game, o.Output.FullName, o.MapType, classTypeFilter, o.NameFilter, o.ContainerFilter);
                     }
                 }
                 if (o.MapOp.HasFlag(MapOpType.Both))
                 {
-                    AssetsHelper.BuildBoth(files, o.MapName, o.Input.FullName, game, o.Output.FullName, o.MapType, classTypeFilter, o.NameFilter, o.ContainerFilter);
+                    mapResult = await AssetsHelper.BuildBoth(files, o.MapName, o.Input.FullName, game, o.Output.FullName, o.MapType, classTypeFilter, o.NameFilter, o.ContainerFilter);
                 }
                 if (o.MapOp.Equals(MapOpType.None) || o.MapOp.HasFlag(MapOpType.Load))
                 {
@@ -177,17 +186,31 @@ namespace AssetStudio.CLI
                         if (assetsManager.assetsFileList.Count > 0)
                         {
                             BuildAssetData(classTypeFilter, o.NameFilter, o.ContainerFilter, ref i);
-                            ExportAssets(o.Output.FullName, exportableAssets, o.GroupAssetsType, o.AssetExportType);
+                            ExportAssets(o.Output.FullName, exportableAssets, o.GroupAssetsType, o.AssetExportType, writesMap);
                         }
                         exportableAssets.Clear();
                         assetsManager.Clear();
                     }
                 }
+                if (writesMap)
+                    await AssetMapCompletion.WriteAsync(o.Completion.FullName, GetCompletionOperation(o.MapOp), mapResult);
             }
             catch (Exception e)
             {
                 Console.WriteLine(e);
+                return 1;
             }
+            return 0;
         }
+
+        private static bool IsSupportedMapOperation(MapOpType mapOp) => mapOp is MapOpType.None or MapOpType.Load or MapOpType.CABMap or (MapOpType.CABMap | MapOpType.Load) or MapOpType.AssetMap or (MapOpType.AssetMap | MapOpType.Load) or MapOpType.Both or MapOpType.All;
+
+        internal static string GetCompletionOperation(MapOpType mapOp) => mapOp switch
+        {
+            MapOpType.AssetMap => "asset-map",
+            MapOpType.Both => "both",
+            MapOpType.All => "all",
+            _ => throw new ArgumentOutOfRangeException(nameof(mapOp), mapOp, "Map operation does not produce a completion record.")
+        };
     }
 }

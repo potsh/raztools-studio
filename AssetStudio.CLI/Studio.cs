@@ -361,10 +361,11 @@ namespace AssetStudio.CLI
             }
         }
 
-        public static void ExportAssets(string savePath, List<AssetItem> toExportAssets, AssetGroupOption assetGroupOption, ExportType exportType)
+        public static void ExportAssets(string savePath, List<AssetItem> toExportAssets, AssetGroupOption assetGroupOption, ExportType exportType, bool failOnSkipped = false)
         {
             int toExportCount = toExportAssets.Count;
             int exportedCount = 0;
+            var errors = new List<Exception>();
             foreach (var asset in toExportAssets)
             {
                 string exportPath;
@@ -401,37 +402,31 @@ namespace AssetStudio.CLI
                 Logger.Info($"[{exportedCount}/{toExportCount}] Exporting {asset.TypeString}: {asset.Text}");
                 try
                 {
+                    var exported = false;
                     switch (exportType)
                     {
                         case ExportType.Raw:
-                            if (ExportRawFile(asset, exportPath))
-                            {
-                                exportedCount++;
-                            }
+                            exported = ExportRawFile(asset, exportPath);
                             break;
                         case ExportType.Dump:
-                            if (ExportDumpFile(asset, exportPath))
-                            {
-                                exportedCount++;
-                            }
+                            exported = ExportDumpFile(asset, exportPath);
                             break;
                         case ExportType.Convert:
-                            if (ExportConvertFile(asset, exportPath))
-                            {
-                                exportedCount++;
-                            }
+                            exported = ExportConvertFile(asset, exportPath);
                             break;
                         case ExportType.JSON:
-                            if (ExportJSONFile(asset, exportPath))
-                            {
-                                exportedCount++;
-                            }
+                            exported = ExportJSONFile(asset, exportPath);
                             break;
                     }
+
+                    ValidateExportResult(exported, failOnSkipped, $"{asset.Type}:{asset.Text}");
+                    if (exported)
+                        exportedCount++;
                 }
                 catch (Exception ex)
                 {
                     Logger.Error($"Export {asset.Type}:{asset.Text} error\r\n{ex.Message}\r\n{ex.StackTrace}");
+                    errors.Add(new InvalidOperationException($"Unable to export {asset.Type}:{asset.Text}.", ex));
                 }
             }
 
@@ -443,6 +438,14 @@ namespace AssetStudio.CLI
             }
 
             Logger.Info(statusText);
+            if (errors.Count > 0)
+                throw new AggregateException("One or more asset exports failed.", errors);
+        }
+
+        internal static void ValidateExportResult(bool exported, bool failOnSkipped, string assetDescription)
+        {
+            if (!exported && failOnSkipped)
+                throw new InvalidOperationException($"Export produced no output for {assetDescription}.");
         }
 
         public static void ExportAssetsMap(string savePath, List<AssetEntry> toExportAssets, string exportListName, ExportListType exportListType)

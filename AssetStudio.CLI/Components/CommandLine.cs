@@ -4,16 +4,18 @@ using System.Linq;
 using System.CommandLine;
 using System.CommandLine.Binding;
 using System.CommandLine.Parsing;
+using System.CommandLine.Invocation;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 
 namespace AssetStudio.CLI
 {
     public static class CommandLine
     {
-        public static void Init(string[] args)
+        public static Task<int> Init(string[] args)
         {
             var rootCommand = RegisterOptions();
-            rootCommand.Invoke(args);
+            return rootCommand.InvokeAsync(args);
         }
         public static RootCommand RegisterOptions()
         {
@@ -36,11 +38,15 @@ namespace AssetStudio.CLI
                 optionsBinder.Key,
                 optionsBinder.AIFile,
                 optionsBinder.DummyDllFolder,
+                optionsBinder.Completion,
                 optionsBinder.Input,
                 optionsBinder.Output
             };
 
-            rootCommand.SetHandler(Program.Run, optionsBinder);
+            rootCommand.SetHandler(async context =>
+            {
+                context.ExitCode = await Program.Run(optionsBinder.Bind(context.BindingContext));
+            });
 
             return rootCommand;
         }
@@ -63,6 +69,7 @@ namespace AssetStudio.CLI
         public byte Key { get; set; }
         public FileInfo AIFile { get; set; }
         public DirectoryInfo DummyDllFolder { get; set; }
+        public FileInfo Completion { get; set; }
         public FileInfo Input { get; set; }
         public DirectoryInfo Output { get; set; }
     }
@@ -85,6 +92,7 @@ namespace AssetStudio.CLI
         public readonly Option<byte> Key;
         public readonly Option<FileInfo> AIFile;
         public readonly Option<DirectoryInfo> DummyDllFolder;
+        public readonly Option<FileInfo> Completion;
         public readonly Argument<FileInfo> Input;
         public readonly Argument<DirectoryInfo> Output;
 
@@ -105,6 +113,7 @@ namespace AssetStudio.CLI
             AssetExportType = new Option<ExportType>("--export_type", "Specify how assets should be exported.");
             AIFile = new Option<FileInfo>("--ai_file", "Specify asset_index json file path (to recover GI containers).").LegalFilePathsOnly();
             DummyDllFolder = new Option<DirectoryInfo>("--dummy_dlls", "Specify DummyDll path.").LegalFilePathsOnly();
+            Completion = new Option<FileInfo>("--completion", "Write success completion JSON after every requested map output has been committed.");
             Input = new Argument<FileInfo>("input_path", "Input file/folder.").LegalFilePathsOnly();
             Output = new Argument<DirectoryInfo>("output_path", "Output folder.").LegalFilePathsOnly();
 
@@ -180,6 +189,8 @@ namespace AssetStudio.CLI
             }
         }
 
+        public Options Bind(BindingContext bindingContext) => GetBoundValue(bindingContext);
+
         protected override Options GetBoundValue(BindingContext bindingContext) =>
         new()
         {
@@ -199,6 +210,7 @@ namespace AssetStudio.CLI
             Key = bindingContext.ParseResult.GetValueForOption(Key),
             AIFile = bindingContext.ParseResult.GetValueForOption(AIFile),
             DummyDllFolder = bindingContext.ParseResult.GetValueForOption(DummyDllFolder),
+            Completion = bindingContext.ParseResult.GetValueForOption(Completion),
             Input = bindingContext.ParseResult.GetValueForArgument(Input),
             Output = bindingContext.ParseResult.GetValueForArgument(Output)
         };

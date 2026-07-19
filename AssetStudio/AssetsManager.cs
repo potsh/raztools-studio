@@ -16,6 +16,7 @@ namespace AssetStudio
         public bool Silent = false;
         public bool SkipProcess = false;
         public bool ResolveDependencies = false;        
+        public bool ThrowOnError = false;
         public string SpecifyUnityVersion;
         public CancellationTokenSource tokenSource = new CancellationTokenSource();
         public List<SerializedFile> assetsFileList = new List<SerializedFile>();
@@ -28,75 +29,100 @@ namespace AssetStudio
         internal HashSet<string> noexistFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         internal HashSet<string> assetsFileListHash = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        internal static void ThrowIfConfigured(bool throwOnError, string context, Exception error)
+        {
+            if (throwOnError)
+                throw new InvalidDataException(context, error);
+        }
+
+        private void HandleReadError(string context, Exception error)
+        {
+            Logger.Error(context, error);
+            ThrowIfConfigured(ThrowOnError, context, error);
+        }
+
         public void LoadFiles(params string[] files)
         {
-            if (Silent)
+            var previousLoggerSilent = Logger.Silent;
+            var previousProgressSilent = Progress.Silent;
+            try
             {
-                Logger.Silent = true;
-                Progress.Silent = true;
+                if (Silent)
+                {
+                    Logger.Silent = true;
+                    Progress.Silent = true;
+                }
+
+                var path = Path.GetDirectoryName(Path.GetFullPath(files[0]));
+                MergeSplitAssets(path);
+                var toReadFile = ProcessingSplitFiles(files.ToList());
+                if (ResolveDependencies)
+                    toReadFile = AssetsHelper.ProcessDependencies(toReadFile);
+                Load(toReadFile);
             }
-
-            var path = Path.GetDirectoryName(Path.GetFullPath(files[0]));
-            MergeSplitAssets(path);
-            var toReadFile = ProcessingSplitFiles(files.ToList());
-            if (ResolveDependencies)
-                toReadFile = AssetsHelper.ProcessDependencies(toReadFile);
-            Load(toReadFile);
-
-            if (Silent)
+            finally
             {
-                Logger.Silent = false;
-                Progress.Silent = false;
+                Logger.Silent = previousLoggerSilent;
+                Progress.Silent = previousProgressSilent;
             }
         }
 
         public void LoadFolder(string path)
         {
-            if (Silent)
+            var previousLoggerSilent = Logger.Silent;
+            var previousProgressSilent = Progress.Silent;
+            try
             {
-                Logger.Silent = true;
-                Progress.Silent = true;
+                if (Silent)
+                {
+                    Logger.Silent = true;
+                    Progress.Silent = true;
+                }
+
+                MergeSplitAssets(path, true);
+                var files = Directory.GetFiles(path, "*.*", SearchOption.AllDirectories).ToList();
+                var toReadFile = ProcessingSplitFiles(files);
+                Load(toReadFile);
             }
-
-            MergeSplitAssets(path, true);
-            var files = Directory.GetFiles(path, "*.*", SearchOption.AllDirectories).ToList();
-            var toReadFile = ProcessingSplitFiles(files);
-            Load(toReadFile);
-
-            if (Silent)
+            finally
             {
-                Logger.Silent = false;
-                Progress.Silent = false;
+                Logger.Silent = previousLoggerSilent;
+                Progress.Silent = previousProgressSilent;
             }
         }
 
         private void Load(string[] files)
         {
-            foreach (var file in files)
+            try
             {
-                Logger.Verbose($"caching {file} path and name to filter out duplicates");
-                importFiles.Add(file);
-                importFilesHash.Add(Path.GetFileName(file));
-            }
-
-            Progress.Reset();
-            //use a for loop because list size can change
-            for (var i = 0; i < importFiles.Count; i++)
-            {
-                LoadFile(importFiles[i]);
-                Progress.Report(i + 1, importFiles.Count);
-                if (tokenSource.IsCancellationRequested)
+                foreach (var file in files)
                 {
-                    Logger.Info("Loading files has been aborted !!");
-                    break;
+                    Logger.Verbose($"caching {file} path and name to filter out duplicates");
+                    importFiles.Add(file);
+                    importFilesHash.Add(Path.GetFileName(file));
+                }
+
+                Progress.Reset();
+                //use a for loop because list size can change
+                for (var i = 0; i < importFiles.Count; i++)
+                {
+                    LoadFile(importFiles[i]);
+                    Progress.Report(i + 1, importFiles.Count);
+                    if (tokenSource.IsCancellationRequested)
+                    {
+                        Logger.Info("Loading files has been aborted !!");
+                        break;
+                    }
                 }
             }
-
-            importFiles.Clear();
-            importFilesHash.Clear();
-            noexistFiles.Clear();
-            assetsFileListHash.Clear();
-            AssetsHelper.ClearOffsets();
+            finally
+            {
+                importFiles.Clear();
+                importFilesHash.Clear();
+                noexistFiles.Clear();
+                assetsFileListHash.Clear();
+                AssetsHelper.ClearOffsets();
+            }
 
             if (!SkipProcess)
             {
@@ -193,8 +219,14 @@ namespace AssetStudio
                 }
                 catch (Exception e)
                 {
-                    Logger.Error($"Error while reading assets file {reader.FullPath}", e);
-                    reader.Dispose();
+                    try
+                    {
+                        HandleReadError($"Error while reading assets file {reader.FullPath}", e);
+                    }
+                    finally
+                    {
+                        reader.Dispose();
+                    }
                 }
             }
             else
@@ -224,7 +256,15 @@ namespace AssetStudio
                 }
                 catch (Exception e)
                 {
-                    Logger.Error($"Error while reading assets file {reader.FullPath} from {Path.GetFileName(originalPath)}", e);
+                    try
+                    {
+                        HandleReadError($"Error while reading assets file {reader.FullPath} from {Path.GetFileName(originalPath)}", e);
+                    }
+                    catch
+                    {
+                        reader.Dispose();
+                        throw;
+                    }
                     resourceFileReaders.TryAdd(reader.FileName, reader);
                 }
             }
@@ -258,7 +298,9 @@ namespace AssetStudio
             }
             catch (InvalidCastException)
             {
-                Logger.Error($"Game type mismatch, Expected {nameof(Mr0k)} but got {Game.Name} ({Game.GetType().Name}) !!");
+                var error = new InvalidDataException($"Game type mismatch, Expected {nameof(Mr0k)} but got {Game.Name} ({Game.GetType().Name}) !!");
+                Logger.Error(error.Message);
+                ThrowIfConfigured(ThrowOnError, error.Message, error);
             }
             catch (Exception e)
             {
@@ -267,7 +309,7 @@ namespace AssetStudio
                 {
                     str += $" from {Path.GetFileName(originalPath)}";
                 }
-                Logger.Error(str, e);
+                HandleReadError(str, e);
             }
             finally
             {
@@ -305,7 +347,7 @@ namespace AssetStudio
             }
             catch (Exception e)
             {
-                Logger.Error($"Error while reading web file {reader.FullPath}", e);
+                HandleReadError($"Error while reading web file {reader.FullPath}", e);
             }
             finally
             {
@@ -365,7 +407,7 @@ namespace AssetStudio
                         }
                         catch (Exception e)
                         {
-                            Logger.Error($"Error while reading zip split file {basePath}", e);
+                            HandleReadError($"Error while reading zip split file {basePath}", e);
                         }
                     }
 
@@ -396,14 +438,14 @@ namespace AssetStudio
                         }
                         catch (Exception e)
                         {
-                            Logger.Error($"Error while reading zip entry {entry.FullName}", e);
+                            HandleReadError($"Error while reading zip entry {entry.FullName}", e);
                         }
                     }
                 }
             }
             catch (Exception e)
             {
-                Logger.Error($"Error while reading zip file {reader.FileName}", e);
+                HandleReadError($"Error while reading zip file {reader.FileName}", e);
             }
             finally
             {
@@ -440,7 +482,7 @@ namespace AssetStudio
             }
             catch (Exception e)
             {
-                Logger.Error($"Error while reading block file {reader.FileName}", e);
+                HandleReadError($"Error while reading block file {reader.FileName}", e);
             }
             finally
             {
@@ -473,11 +515,13 @@ namespace AssetStudio
             }
             catch (InvalidCastException)
             {
-                Logger.Error($"Game type mismatch, Expected {nameof(Blk)} but got {Game.Name} ({Game.GetType().Name}) !!");
+                var error = new InvalidDataException($"Game type mismatch, Expected {nameof(Blk)} but got {Game.Name} ({Game.GetType().Name}) !!");
+                Logger.Error(error.Message);
+                ThrowIfConfigured(ThrowOnError, error.Message, error);
             }
             catch (Exception e)
             {
-                Logger.Error($"Error while reading blk file {reader.FileName}", e);
+                HandleReadError($"Error while reading blk file {reader.FileName}", e);
             }
             finally
             {
@@ -511,7 +555,9 @@ namespace AssetStudio
             }
             catch (InvalidCastException)
             {
-                Logger.Error($"Game type mismatch, Expected {nameof(Mhy)} but got {Game.Name} ({Game.GetType().Name}) !!");
+                var error = new InvalidDataException($"Game type mismatch, Expected {nameof(Mhy)} but got {Game.Name} ({Game.GetType().Name}) !!");
+                Logger.Error(error.Message);
+                ThrowIfConfigured(ThrowOnError, error.Message, error);
             }
             catch (Exception e)
             {
@@ -520,7 +566,7 @@ namespace AssetStudio
                 {
                     str += $" from {Path.GetFileName(originalPath)}";
                 }
-                Logger.Error(str, e);
+                HandleReadError(str, e);
             }
             finally
             {
@@ -559,7 +605,7 @@ namespace AssetStudio
                 {
                     str += $" from {Path.GetFileName(originalPath)}";
                 }
-                Logger.Error(str, e);
+                HandleReadError(str, e);
             }
             finally
             {
@@ -669,7 +715,9 @@ namespace AssetStudio
                             .AppendLine($"Type {objectReader.type}")
                             .AppendLine($"PathID {objectInfo.m_PathID}")
                             .Append(e);
-                        Logger.Error(sb.ToString());
+                        var context = sb.ToString();
+                        Logger.Error(context);
+                        ThrowIfConfigured(ThrowOnError, context, e);
                     }
 
                     Progress.Report(++i, progressCount);

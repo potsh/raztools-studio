@@ -32,4 +32,12 @@ Stage A 仅承诺 `Texture2D` 与 `AudioClip` 的 CLI 提取。`AssetStudio.FBXN
 
 Stage A CLI 已移除 `AssetStudio.FBXNative` 的复制目标，发布目录不得包含来源不明的 `x86/AssetStudio.FBXNative.dll` 或 `x64/AssetStudio.FBXNative.dll`。上游 GUI 工程仍保留 FBX 原生依赖，但不属于本阶段构建图；未来若需要 FBX 导出，必须单独固定原生源码、构建环境和发布哈希后再启用。
 
+## Stage B 批处理与完成契约
+
+- AssetMap 与 Both 构建会把待处理文件固定为不可变快照；进度总数固定，逐项记录 `visited`、`valid`、`invalid`，且每项结束都会清理加载状态。零输入或没有任何有效 Unity 资产文件都会失败。
+- CLI 的 map 构建必须传入 `--completion <path>`；该路径存在为文件或目录都会拒绝。无论 `AssetMap`、`Both` 或 `All`，completion 只会在整个命令其余加载/导出步骤成功后写入一次。完成文件不记录绝对输入路径，且失败不会留下最终 completion 文件。
+- XML、JSON、MessagePack 与 CABMap 都先写入同目录临时文件并 `Flush(true)`，随后用不覆盖 move 提交；`Both` 将 CABMap 与 AssetMap 放入同一批次，任一 writer 或 rename 失败会回滚本次已提交文件。map 名称只能是单个安全文件名，输出路径还会进行根目录 containment 校验。
+- `BuildAssetMap` 与 `BuildBoth` 返回 `Task`，CLI 等待其完成并传播参数、游戏选择、解析、I/O、取消和 writer 异常为非零退出码。completion 命令会启用底层 `AssetsManager.ThrowOnError`，使损坏输入的读取/解析错误不能被日志后继续处理；普通 GUI 保持默认宽容读取，三个 map 构建入口会记录错误并恢复控件状态。
+- `AssetStudio.StageB.Tests` 与 `scripts/Test-StageB.ps1` 只验证快照遍历、清理、原子输出、completion 时序、模式校验和 CLI 控制流。它们不含合法 Unity 或 RimWorld 资产 fixture：单文件和单文件目录测试仅证明会进入处理后因 zero-valid 失败，不能证明真实游戏数据的端到端提取结果。
+
 NuGet 漏洞审计报告传递依赖 `SixLabors.ImageSharp 2.1.3` 存在 High 与 Moderate 级公告。本阶段只冻结已验证可构建的上游基线，不把它声明为可安全处理任意不可信输入；升级该依赖需要单独验证 Unity 纹理转换兼容性。在完成升级评审前，本 fork 只处理用户已授权的本机 RimWorld 安装数据。

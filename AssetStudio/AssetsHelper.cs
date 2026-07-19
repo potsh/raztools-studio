@@ -11,6 +11,7 @@ using System.Xml;
 using System.Text;
 using MessagePack;
 using System.Threading.Tasks;
+using System.Reflection;
 
 namespace AssetStudio
 {
@@ -24,7 +25,10 @@ namespace AssetStudio
         private static string BaseFolder = "";
         private static Dictionary<string, Entry> CABMap = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
         private static Dictionary<string, HashSet<long>> Offsets = new Dictionary<string, HashSet<long>>();
-        private static AssetsManager assetsManager = new AssetsManager() { Silent = true, SkipProcess = true, ResolveDependencies = false };
+        private static AssetsManager assetsManager = new AssetsManager() { Silent = true, SkipProcess = true, ResolveDependencies = false, ThrowOnError = true };
+
+        public sealed record FileProcessingStatistics(int Total, int Visited, int Valid, int Invalid);
+        public sealed record AssetMapBuildResult(FileProcessingStatistics Files, int Assets);
 
         public record Entry
         {
@@ -142,55 +146,80 @@ namespace AssetStudio
         public static void BuildCABMap(string[] files, string mapName, string baseFolder, Game game)
         {
             Logger.Info("Building CABMap...");
-            try
-            {
-                CABMap.Clear();
-                Progress.Reset();
-                var collision = 0;
-                BaseFolder = baseFolder;
-                assetsManager.Game = game;
-                foreach (var file in LoadFiles(files))
-                {
-                    BuildCABMap(file, ref collision);
-                }
-
-                DumpCABMap(mapName);
-
-                Logger.Info($"CABMap build successfully !! {collision} collisions found");
-            }
-            catch (Exception e)
-            {
-                Logger.Warning($"CABMap was not build, {e}");
-            }
+            CABMap.Clear();
+            Progress.Reset();
+            var collision = 0;
+            BaseFolder = baseFolder;
+            assetsManager.Game = game;
+            LoadFiles(files, file => BuildCABMap(file, ref collision));
+            DumpCABMap(mapName);
+            Logger.Info($"CABMap build successfully !! {collision} collisions found");
         }
 
-        private static IEnumerable<string> LoadFiles(string[] files)
+        private static FileProcessingStatistics LoadFiles(string[] files, Action<string> process)
         {
-            string msg;
-            
+            if (files == null || files.Length == 0)
+                throw new InvalidOperationException("No input files were provided.");
+
             var path = Path.GetDirectoryName(Path.GetFullPath(files[0]));
             ImportHelper.MergeSplitAssets(path);
-            var toReadFile = ImportHelper.ProcessingSplitFiles(files.ToList());
+            return ProcessFileSnapshot(
+                ImportHelper.ProcessingSplitFiles(files.ToList()),
+                file => assetsManager.LoadFiles(file),
+                () => assetsManager.assetsFileList.Count > 0,
+                process,
+                () => assetsManager.Clear(),
+                (visited, total, file, valid) =>
+                {
+                    var message = valid ? $"Processed {Path.GetFileName(file)}" : $"Removed {Path.GetFileName(file)}, no assets found";
+                    Logger.Info($"[{visited}/{total}] {message}");
+                    Progress.Report(visited, total);
+                });
+        }
 
-            var filesList = new List<string>(toReadFile);
-            for (int i = 0; i < filesList.Count; i++)
+        // Snapshotting prevents invalid entries from changing traversal order or progress totals.
+        internal static FileProcessingStatistics ProcessFileSnapshot(
+            IEnumerable<string> files,
+            Action<string> load,
+            Func<bool> hasAssets,
+            Action<string> process,
+            Action clear,
+            Action<int, int, string, bool> report = null)
+        {
+            var snapshot = files?.ToArray() ?? Array.Empty<string>();
+            if (snapshot.Length == 0)
+                throw new InvalidOperationException("No input files were found.");
+
+            var valid = 0;
+            var invalid = 0;
+            for (var index = 0; index < snapshot.Length; index++)
             {
-                var file = filesList[i];
-                assetsManager.LoadFiles(file);
-                if (assetsManager.assetsFileList.Count > 0)
+                var file = snapshot[index];
+                try
                 {
-                    yield return file;
-                    msg = $"Processed {Path.GetFileName(file)}";
+                    load(file);
+                    var isValid = hasAssets();
+                    if (isValid)
+                    {
+                        valid++;
+                        process(file);
+                    }
+                    else
+                    {
+                        invalid++;
+                    }
+                    report?.Invoke(index + 1, snapshot.Length, file, isValid);
                 }
-                else
+                finally
                 {
-                    filesList.Remove(file);
-                    msg = $"Removed {Path.GetFileName(file)}, no assets found";
+                    clear();
                 }
-                Logger.Info($"[{i + 1}/{filesList.Count}] {msg}");
-                Progress.Report(i + 1, filesList.Count);
-                assetsManager.Clear();
             }
+
+            if (valid == 0)
+                throw new InvalidOperationException("No valid Unity asset files were found.");
+
+            return new FileProcessingStatistics(snapshot.Length, snapshot.Length, valid, invalid);
         }
 
         private static void BuildCABMap(string file, ref int collision)
@@ -200,8 +229,7 @@ namespace AssetStudio
             {
                 if (tokenSource.IsCancellationRequested)
                 {
-                    Logger.Info("Building CABMap has been cancelled !!");
-                    return;
+                    throw new OperationCanceledException("Building CABMap was cancelled.", tokenSource.Token);
                 }
                 var entry = new Entry()
                 {
@@ -221,28 +249,7 @@ namespace AssetStudio
 
         private static void DumpCABMap(string mapName)
         {
-            CABMap = CABMap.OrderBy(pair => pair.Key).ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
-            var outputFile = Path.Combine(MapName, $"{mapName}.bin");
-
-            Directory.CreateDirectory(Path.GetDirectoryName(outputFile));
-
-            using (var binaryFile = File.OpenWrite(outputFile))
-            using (var writer = new BinaryWriter(binaryFile))
-            {
-                writer.Write(BaseFolder);
-                writer.Write(CABMap.Count);
-                foreach (var kv in CABMap)
-                {
-                    writer.Write(kv.Key);
-                    writer.Write(kv.Value.Path);
-                    writer.Write(kv.Value.Offset);
-                    writer.Write(kv.Value.Dependencies.Count);
-                    foreach (var cab in kv.Value.Dependencies)
-                    {
-                        writer.Write(cab);
-                    }
-                }
-            }
+            WriteAtomically(new List<(string Final, Action<string> Write)> { CreateCabMapOutput(mapName) });
         }
 
         public static bool LoadCABMapInternal(string mapName)
@@ -313,28 +320,16 @@ namespace AssetStudio
             }
         } 
 
-        public static async void BuildAssetMap(string[] files, string mapName, Game game, string savePath, ExportListType exportListType, ClassIDType[] typeFilters = null, Regex[] nameFilters = null, Regex[] containerFilters = null)
+        public static async Task<AssetMapBuildResult> BuildAssetMap(string[] files, string mapName, Game game, string savePath, ExportListType exportListType, ClassIDType[] typeFilters = null, Regex[] nameFilters = null, Regex[] containerFilters = null)
         {
             Logger.Info("Building AssetMap...");
-            try
-            {
-                Progress.Reset();
-                assetsManager.Game = game;
-                var assets = new List<AssetEntry>();
-                foreach (var file in LoadFiles(files))
-                {
-                    BuildAssetMap(file, assets, typeFilters, nameFilters, containerFilters);
-                }
-
-                UpdateContainers(assets, game);
-
-                await ExportAssetsMap(assets, game, mapName, savePath, exportListType);
-            }
-            catch(Exception e)
-            {
-                Logger.Warning($"AssetMap was not build, {e}");
-            }
-            
+            Progress.Reset();
+            assetsManager.Game = game;
+            var assets = new List<AssetEntry>();
+            var statistics = LoadFiles(files, file => BuildAssetMap(file, assets, typeFilters, nameFilters, containerFilters));
+            UpdateContainers(assets, game);
+            await ExportAssetsMap(assets, game, mapName, savePath, exportListType);
+            return new AssetMapBuildResult(statistics, assets.Count);
         }
 
         private static void BuildAssetMap(string file, List<AssetEntry> assets, ClassIDType[] typeFilters = null, Regex[] nameFilters = null, Regex[] containerFilters = null)
@@ -349,8 +344,7 @@ namespace AssetStudio
                 {
                     if (tokenSource.IsCancellationRequested)
                     {
-                        Logger.Info("Building AssetMap has been cancelled !!");
-                        return;
+                        throw new OperationCanceledException("Building AssetMap was cancelled.", tokenSource.Token);
                     }
                     var objectReader = new ObjectReader(assetsFile.reader, assetsFile, objInfo, assetsManager.Game);
                     var obj = new Object(objectReader);
@@ -448,7 +442,7 @@ namespace AssetStudio
                             .AppendLine($"Type {objectReader.type}")
                             .AppendLine($"PathID {objectReader.m_PathID}")
                             .Append(e);
-                        Logger.Error(sb.ToString());
+                        throw new InvalidDataException(sb.ToString(), e);
                     }
                     if (obj != null)
                     {
@@ -624,29 +618,36 @@ namespace AssetStudio
             }
         }
 
-        private static Task ExportAssetsMap(List<AssetEntry> toExportAssets, Game game, string name, string savePath, ExportListType exportListType, ManualResetEvent resetEvent = null)
+        private static Task ExportAssetsMap(List<AssetEntry> toExportAssets, Game game, string name, string savePath, ExportListType exportListType)
         {
             return Task.Run(() =>
             {
                 Thread.CurrentThread.CurrentCulture = new CultureInfo("en-US");
-
                 Progress.Reset();
+                WriteAtomically(CreateAssetMapOutputs(toExportAssets, game, name, savePath, exportListType));
+                Logger.Info($"Finished buidling AssetMap with {toExportAssets.Count} assets.");
+            });
+        }
 
-                string filename = string.Empty;
-                if (exportListType.Equals(ExportListType.None))
+        private static List<(string Final, Action<string> Write)> CreateAssetMapOutputs(List<AssetEntry> toExportAssets, Game game, string name, string savePath, ExportListType exportListType)
+        {
+            if (exportListType.Equals(ExportListType.None))
+                throw new InvalidOperationException("An AssetMap output type is required.");
+
+            var outputRoot = GetSafeOutputRoot(savePath);
+            var safeName = ValidateMapName(name);
+            var outputs = new List<(string Final, Action<string> Write)>();
+                if (exportListType.HasFlag(ExportListType.XML))
                 {
-                    Logger.Info($"No export list type has been selected, skipping...");
-                }
-                else
-                {
-                    if (exportListType.HasFlag(ExportListType.XML))
+                    var final = CombineOutput(outputRoot, $"{safeName}.xml");
+                    outputs.Add((final, temporary =>
                     {
-                        filename = Path.Combine(savePath, $"{name}.xml");
                         var xmlSettings = new XmlWriterSettings() { Indent = true };
-                        using XmlWriter writer = XmlWriter.Create(filename, xmlSettings);
+                        using var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                        using var writer = XmlWriter.Create(stream, xmlSettings);
                         writer.WriteStartDocument();
                         writer.WriteStartElement("Assets");
-                        writer.WriteAttributeString("filename", filename);
+                        writer.WriteAttributeString("filename", Path.GetFileName(final));
                         writer.WriteAttributeString("createdAt", DateTime.UtcNow.ToString("s"));
                         foreach (var asset in toExportAssets)
                         {
@@ -663,34 +664,135 @@ namespace AssetStudio
                         }
                         writer.WriteEndElement();
                         writer.WriteEndDocument();
-                    }
-                    if (exportListType.HasFlag(ExportListType.JSON))
+                        writer.Flush();
+                        stream.Flush(true);
+                    }));
+                }
+                if (exportListType.HasFlag(ExportListType.JSON))
+                {
+                    outputs.Add((CombineOutput(outputRoot, $"{safeName}.json"), temporary =>
                     {
-                        filename = Path.Combine(savePath, $"{name}.json");
-                        using StreamWriter file = File.CreateText(filename);
+                        using var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                        using var file = new StreamWriter(stream, new UTF8Encoding(false), 1024, true);
                         var serializer = new JsonSerializer() { Formatting = Newtonsoft.Json.Formatting.Indented };
                         serializer.Converters.Add(new StringEnumConverter());
                         serializer.Serialize(file, toExportAssets);
-                    }
-                    if (exportListType.HasFlag(ExportListType.MessagePack))
+                        file.Flush();
+                        stream.Flush(true);
+                    }));
+                }
+                if (exportListType.HasFlag(ExportListType.MessagePack))
+                {
+                    outputs.Add((CombineOutput(outputRoot, $"{safeName}.map"), temporary =>
                     {
-                        filename = Path.Combine(savePath, $"{name}.map");
-                        using var file = File.Create(filename);
+                        using var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                         var assetMap = new AssetMap
                         {
                             GameType = game.Type,
                             AssetEntries = toExportAssets
                         };
                         MessagePackSerializer.Serialize(file, assetMap, MessagePackSerializerOptions.Standard.WithCompression(MessagePackCompression.Lz4BlockArray));
-                    }
-
-                    Logger.Info($"Finished buidling AssetMap with {toExportAssets.Count} assets.");
+                        file.Flush(true);
+                    }));
                 }
 
-                resetEvent?.Set();
+            return outputs;
+        }
+
+        internal static void WriteAtomically(List<(string Final, Action<string> Write)> outputs, Action<string, string> move = null)
+        {
+            if (outputs == null || outputs.Count == 0)
+                throw new InvalidOperationException("At least one output is required.");
+            if (outputs.Select(output => output.Final).Distinct(StringComparer.OrdinalIgnoreCase).Count() != outputs.Count)
+                throw new InvalidOperationException("Atomic output targets must be unique.");
+            if (outputs.Any(output => File.Exists(output.Final) || Directory.Exists(output.Final)))
+                throw new IOException("AssetMap output already exists.");
+
+            var temporary = new List<string>();
+            var committed = new List<string>();
+            try
+            {
+                foreach (var output in outputs)
+                {
+                    var temp = Path.Combine(Path.GetDirectoryName(output.Final), $".{Path.GetFileName(output.Final)}.{Guid.NewGuid():N}.tmp");
+                    temporary.Add(temp);
+                    output.Write(temp);
+                }
+                foreach (var output in outputs)
+                {
+                    var temp = temporary[outputs.IndexOf(output)];
+                    (move ?? File.Move)(temp, output.Final);
+                    committed.Add(output.Final);
+                }
+            }
+            catch
+            {
+                foreach (var final in committed)
+                    if (File.Exists(final)) File.Delete(final);
+                throw;
+            }
+            finally
+            {
+                foreach (var temp in temporary)
+                    if (File.Exists(temp)) File.Delete(temp);
+            }
+        }
+
+        private static (string Final, Action<string> Write) CreateCabMapOutput(string mapName)
+        {
+            var root = GetSafeOutputRoot(MapName);
+            var final = CombineOutput(root, $"{ValidateMapName(mapName)}.bin");
+            var ordered = CABMap.OrderBy(pair => pair.Key).ToArray();
+            return (final, temporary =>
+            {
+                using var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                using var writer = new BinaryWriter(stream, Encoding.UTF8, true);
+                writer.Write(BaseFolder);
+                writer.Write(ordered.Length);
+                foreach (var kv in ordered)
+                {
+                    writer.Write(kv.Key);
+                    writer.Write(kv.Value.Path);
+                    writer.Write(kv.Value.Offset);
+                    writer.Write(kv.Value.Dependencies.Count);
+                    foreach (var cab in kv.Value.Dependencies)
+                        writer.Write(cab);
+                }
+                writer.Flush();
+                stream.Flush(true);
             });
         }
-        public static async void BuildBoth(string[] files, string mapName, string baseFolder, Game game, string savePath, ExportListType exportListType, ClassIDType[] typeFilters = null, Regex[] nameFilters = null, Regex[] containerFilters = null)
+
+        public static string ValidateMapName(string mapName)
+        {
+            if (string.IsNullOrWhiteSpace(mapName) || mapName is "." or ".." || Path.IsPathRooted(mapName)
+                || mapName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+                || mapName.Contains(Path.DirectorySeparatorChar) || mapName.Contains(Path.AltDirectorySeparatorChar)
+                || !string.Equals(mapName, Path.GetFileName(mapName), StringComparison.Ordinal))
+                throw new ArgumentException("Map name must be a single safe file name.", nameof(mapName));
+            return mapName;
+        }
+
+        private static string GetSafeOutputRoot(string root)
+        {
+            if (string.IsNullOrWhiteSpace(root))
+                throw new ArgumentException("Output root is required.", nameof(root));
+            var full = Path.GetFullPath(root);
+            Directory.CreateDirectory(full);
+            return full;
+        }
+
+        private static string CombineOutput(string root, string fileName)
+        {
+            var candidate = Path.GetFullPath(Path.Combine(root, fileName));
+            var prefix = root.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)
+                ? root : root + Path.DirectorySeparatorChar;
+            if (!candidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Map output escapes its configured root.");
+            return candidate;
+        }
+
+        public static async Task<AssetMapBuildResult> BuildBoth(string[] files, string mapName, string baseFolder, Game game, string savePath, ExportListType exportListType, ClassIDType[] typeFilters = null, Regex[] nameFilters = null, Regex[] containerFilters = null)
         {
             Logger.Info($"Building Both...");
             CABMap.Clear();
@@ -699,17 +801,18 @@ namespace AssetStudio
             BaseFolder = baseFolder;
             assetsManager.Game = game;
             var assets = new List<AssetEntry>();
-            foreach(var file in LoadFiles(files))
+            var statistics = LoadFiles(files, file =>
             {
                 BuildCABMap(file, ref collision);
                 BuildAssetMap(file, assets, typeFilters, nameFilters, containerFilters);
-            }
+            });
 
             UpdateContainers(assets, game);
-            DumpCABMap(mapName);
-
+            var outputs = CreateAssetMapOutputs(assets, game, mapName, savePath, exportListType);
+            outputs.Add(CreateCabMapOutput(mapName));
+            await Task.Run(() => WriteAtomically(outputs));
             Logger.Info($"Map build successfully !! {collision} collisions found");
-            await ExportAssetsMap(assets, game, mapName, savePath, exportListType);
+            return new AssetMapBuildResult(statistics, assets.Count);
         }
     }
 }

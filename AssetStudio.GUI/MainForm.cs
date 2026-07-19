@@ -2167,6 +2167,8 @@ namespace AssetStudio.GUI
         {
             miscToolStripMenuItem.DropDown.Visible = false;
             InvokeUpdate(miscToolStripMenuItem, false);
+            try
+            {
 
             var input = MapNameComboBox.Text;
             var selectedText = MapNameComboBox.SelectedText;
@@ -2196,12 +2198,8 @@ namespace AssetStudio.GUI
 
             if (File.Exists(Path.Combine(AssetsHelper.MapName, $"{name}.bin")))
             {
-                var acceptOverride = MessageBox.Show("Map already exist, Do you want to override it ?", "Warning", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                if (acceptOverride != DialogResult.Yes)
-                {
-                    InvokeUpdate(miscToolStripMenuItem, true);
-                    return;
-                }
+                MessageBox.Show("Map already exists. Choose another name or move the existing output before building.", "Warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
             }
 
             var version = specifyUnityVersion.Text;
@@ -2215,13 +2213,23 @@ namespace AssetStudio.GUI
                 AssetsHelper.SetUnityVersion(version);
                 await Task.Run(() => AssetsHelper.BuildCABMap(files, name, openFolderDialog.Folder, Studio.Game));
             }
-            InvokeUpdate(miscToolStripMenuItem, true);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(ex.ToString());
+            }
+            finally
+            {
+                InvokeUpdate(miscToolStripMenuItem, true);
+            }
         }
 
         private async void buildBothToolStripMenuItem_Click(object sender, EventArgs e)
         {
             miscToolStripMenuItem.DropDown.Visible = false;
             InvokeUpdate(miscToolStripMenuItem, false);
+            try
+            {
 
             var input = MapNameComboBox.Text;
             var selectedText = MapNameComboBox.SelectedText;
@@ -2252,12 +2260,8 @@ namespace AssetStudio.GUI
 
             if (File.Exists(Path.Combine(AssetsHelper.MapName, $"{name}.bin")))
             {
-                var acceptOverride = MessageBox.Show("Map already exist, Do you want to override it ?", "Warning", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                if (acceptOverride != DialogResult.Yes)
-                {
-                    InvokeUpdate(miscToolStripMenuItem, true);
-                    return;
-                }
+                MessageBox.Show("Map already exists. Choose another name or move the existing output before building.", "Warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
             }
 
             var version = specifyUnityVersion.Text;
@@ -2279,7 +2283,15 @@ namespace AssetStudio.GUI
                     await Task.Run(() => AssetsHelper.BuildBoth(files, name, openFolderDialog.Folder, Studio.Game, saveFolderDialog.Folder, exportListType));
                 }
             }
-            InvokeUpdate(miscToolStripMenuItem, true);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(ex.ToString());
+            }
+            finally
+            {
+                InvokeUpdate(miscToolStripMenuItem, true);
+            }
         }
 
         private void clearMapToolStripMenuItem_Click(object sender, EventArgs e)
@@ -2410,6 +2422,8 @@ namespace AssetStudio.GUI
         {
             miscToolStripMenuItem.DropDown.Visible = false;
             InvokeUpdate(miscToolStripMenuItem, false);
+            try
+            {
 
             var input = assetMapNameTextBox.Text;
             var exportListType = (ExportListType)assetMapTypeMenuItem.DropDownItems.Cast<ToolStripMenuItem>().Select(x => x.Checked ? (int)x.Tag : 0).Sum();
@@ -2445,7 +2459,15 @@ namespace AssetStudio.GUI
                     await Task.Run(() => AssetsHelper.BuildAssetMap(files, name, Studio.Game, saveFolderDialog.Folder, exportListType));
                 }
             }
-            InvokeUpdate(miscToolStripMenuItem, true);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(ex.ToString());
+            }
+            finally
+            {
+                InvokeUpdate(miscToolStripMenuItem, true);
+            }
         }
 
         private void loadAssetMapToolStripMenuItem_Click(object sender, EventArgs e)

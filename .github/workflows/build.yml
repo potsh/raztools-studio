@@ -2,58 +2,25 @@ name: Build
 
 on:
   push:
-    branches:
-      - 'main'
-    paths-ignore:
-      - '**/LICENSE'
-      - '**/README.md'
-      - '**/build.yml'
-      - '**/.gitignore'
-      - '**/.gitattributes'
+    branches: [main]
+  pull_request:
   workflow_dispatch:
+
 jobs:
-  build:
+  managed-contracts:
     runs-on: windows-latest
-
     steps:
-      - uses: actions/checkout@v3
-      - uses: microsoft/setup-msbuild@v1.1
-
-      - name: Nuget Restore
-        run: nuget restore
-
-      - name: Build .Net7
-        run: msbuild /t:AssetStudio_GUI:publish /p:Configuration=Release /p:TargetFramework=net7.0-windows /p:SelfContained=false /verbosity:minimal
-
-      - name: Build .Net8
-        run: msbuild /t:AssetStudio_GUI:publish /p:Configuration=Release /p:TargetFramework=net8.0-windows /p:SelfContained=false /verbosity:minimal
-
-      - name: Build .Net7 CLI
-        run: msbuild /t:AssetStudio_CLI:publish /p:Configuration=Release /p:TargetFramework=net7.0-windows /p:SelfContained=false /verbosity:minimal
-
-      - name: Build .Net8 CLI
-        run: msbuild /t:AssetStudio_CLI:publish /p:Configuration=Release /p:TargetFramework=net8.0-windows /p:SelfContained=false /verbosity:minimal
-
-      - name: Upload .Net7 Artifact
-        uses: actions/upload-artifact@v3
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
         with:
-          name: net7.0-${{ github.sha }}
-          path: AssetStudio.GUI/bin/Release/net7.0-windows/publish
-
-      - name: Upload .Net8 Artifact
-        uses: actions/upload-artifact@v3
-        with:
-          name: net8.0-${{ github.sha }}
-          path: AssetStudio.GUI/bin/Release/net8.0-windows/publish
-
-      - name: Upload .Net7 CLI Artifact
-        uses: actions/upload-artifact@v3
-        with:
-          name: net7.0-${{ github.sha }}
-          path: AssetStudio.GUI/bin/Release/net7.0-windows/publish
-
-      - name: Upload .Net8 CLI Artifact
-        uses: actions/upload-artifact@v3
-        with:
-          name: net8.0-${{ github.sha }}
-          path: AssetStudio.GUI/bin/Release/net8.0-windows/publish
+          dotnet-version: 8.0.423
+      - name: Locked restore
+        run: dotnet restore AssetStudio.sln --locked-mode
+      - name: Stage A supply-chain contracts
+        shell: pwsh
+        run: ./scripts/Test-StageA.ps1
+      - name: Stage B control-flow contracts
+        shell: pwsh
+        run: ./scripts/Test-StageB.ps1
+      - name: Build managed solution
+        run: dotnet build AssetStudio.sln --no-restore --configuration Release --verbosity minimal
