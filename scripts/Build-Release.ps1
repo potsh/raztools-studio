@@ -87,7 +87,7 @@ try {
     & dotnet restore $projectPath --locked-mode "-p:StageABuildRoot=$workPath"
     if ($LASTEXITCODE -ne 0) { throw 'Locked restore failed.' }
 
-    & dotnet publish $projectPath --no-restore --configuration $configuration --framework $framework --no-self-contained --output $publishPath "-p:StageABuildRoot=$workPath"
+    & dotnet publish $projectPath --no-restore --configuration $configuration --framework $framework --no-self-contained --output $publishPath "-p:StageABuildRoot=$workPath" -p:DebugType=None -p:DebugSymbols=false
     if ($LASTEXITCODE -ne 0) { throw 'Framework-dependent publish failed.' }
 
     $manifestPath = Join-Path $deliveryPath 'SHA256SUMS.json'

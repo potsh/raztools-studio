@@ -24,6 +24,8 @@ pwsh -NoProfile -File .\scripts\New-SupplyChainMetadata.ps1 -OutputDir D:\__Stud
 
 构建脚本执行 locked restore 与 Release、framework-dependent publish，并生成排序稳定的 `SHA256SUMS.json`。`OutputDir` 必须原本不存在；脚本只创建带随机 buildId、规范仓库根和最终输出路径 marker 的 UUID staging 目录，并仅在三项 marker 精确匹配时清理本进程失败 staging。所有 managed 项目的 `bin/obj` 都隔离在该 staging，最终目录仅移动 `publish` 和 manifest，因此绝不会删除、替换或接管既有 `OutputDir`。
 
+受控 Stage A 发布为保证可复现性，不携带调试符号或 PDB。需要调试时应单独进行本机构建；调试产物不属于受控发布物。
+
 Stage A 仅承诺 `Texture2D` 与 `AudioClip` 的 CLI 提取。`AssetStudio.FBXNative` 的 Visual C++ 产物不构建、不读取且不进入 Stage A 发布；FBX 导出不在本阶段能力范围内。
 
 ## 已知边界
