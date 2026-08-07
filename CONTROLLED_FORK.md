@@ -11,6 +11,7 @@
 - 上游发布物、NuGet 包和仓库内原生二进制未在此仓库中提供可验证签名链；当前基线按**未签名**处理。
 - 受控构建使用 `global.json` 锁定 .NET SDK `8.0.423`，并禁用 SDK roll-forward。
 - CLI 锁定为 `net8.0-windows`，其托管引用项目锁定为 `net8.0`；依赖由 `packages.lock.json` 固化，构建时使用 locked restore。
+- 图像依赖锁定为 Apache-2.0 的 `SixLabors.ImageSharp.Drawing 1.0.0` 和显式覆盖传递下限的 `SixLabors.ImageSharp 2.1.13`；当前 NuGet 漏洞审计没有公告。升级到使用 Six Labors Split License 的 Drawing 2.x 或 ImageSharp 3.x 前必须重新评审使用场景与许可资格。
 - `scripts/New-SupplyChainMetadata.ps1` 会联网执行 `dotnet restore --locked-mode --no-cache --force --packages <唯一临时目录>`，绝不信任既有全局 NuGet 缓存。每个包只有在临时缓存的 `.nupkg.metadata` `contentHash` 精确匹配 `packages.lock.json`，且原始 `.nupkg` 的 SHA-512 精确匹配 `.nupkg.sha512` 后，才从该 ZIP 内读取 `.nuspec` 和许可证文件。NuGet content hash 与原始包文件 SHA-512 是两个独立校验值，不要求二者相同。任一证据链断裂时该包输出 `NOASSERTION` / `NOT VERIFIED`，不得声称许可证证据；临时 packages 目录仅在本进程 finally 中清理。所有第三方 notices 在人工核验实际许可证文本和再分发义务前均为未完成状态，不得作为完整 notices 发布。
 
 ## 构建命令
@@ -52,4 +53,4 @@ Stage A CLI 已移除 `AssetStudio.FBXNative` 的复制目标，发布目录不�
 - CLI 发布明确包含上游已跟踪的 `x86/fmod.dll` 与 `x64/fmod.dll`，因为 AudioClip 转 WAV 会按进程架构从该子目录预加载 FMOD；仍不包含与本阶段无关的 `AssetStudio.FBXNative.dll`。
 - Stage D 测试只验证 selection 与 completion 契约，不使用真实 Unity fixture，也不宣称已验证实际 Texture2D/AudioClip 转换。
 
-NuGet 漏洞审计报告传递依赖 `SixLabors.ImageSharp 2.1.3` 存在 High 与 Moderate 级公告。本阶段只冻结已验证可构建的上游基线，不把它声明为可安全处理任意不可信输入；升级该依赖需要单独验证 Unity 纹理转换兼容性。在完成升级评审前，本 fork 只处理用户已授权的本机 RimWorld 安装数据。
+旧基线中 `SixLabors.ImageSharp 2.1.3` 的 High 与 Moderate 级公告已通过上述依赖升级消除；真实 RimWorld `Texture2D` 探针的 PNG 字节数与 SHA-256 均保持不变。这只证明当前锁定版本和已授权本机数据的兼容性，不把本 fork 扩展声明为可安全处理任意不可信输入。
